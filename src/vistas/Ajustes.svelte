@@ -4,7 +4,7 @@
   import Segmentado from "../componentes/Segmentado.svelte";
   // La taza oficial de Ko-fi va dentro del código (Vite la incrusta como data:), sin pedir nada a nadie.
   import tazaKofi from "../assets/kofi.svg?inline";
-  import { ajustes, temaActual, ponerTema, ponerIdioma, version, ATAJOS } from "../lib/ajustes.svelte.js";
+  import { ajustes, temaActual, ponerTema, ponerIdioma, version, ATAJOS, ACENTOS } from "../lib/ajustes.svelte.js";
   import { t } from "../lib/i18n.svelte.js";
   import { avisar } from "../lib/avisos.svelte.js";
   import { respaldadas, restaurarSistema, fuentes, llamar, ponerLista } from "../lib/fuentes.svelte.js";
@@ -55,6 +55,41 @@
     }
   }
 
+  // ---- Fuente de la interfaz de Windows (experimental) ----
+  // Solo fuentes que sirven para leer menús: instaladas (no de carpetas vigiladas,
+  // que se descargan al cerrar la app), activas, sans o serif, y con normal y negrita.
+  let fuenteWin = $state(null);
+  let fuenteElegida = $state("");
+  let fuenteSeguro = $state(false);
+  let fuenteHecho = $state(false);
+  let fuenteOcupado = $state(false);
+  if (enTauri) llamar("fuente_sistema").then((f) => (fuenteWin = f)).catch(() => {});
+  const aptas = $derived(
+    fuentes.lista
+      .filter((f) => f.origen !== "car" && f.activa && !f.error && ["sans", "serif"].includes(f.categoria) && f.nombre !== "Segoe UI")
+      .filter((f) => f.estilos.some((s) => s.peso === 400 && !s.cursiva) && f.estilos.some((s) => s.peso >= 600 && !s.cursiva))
+      .map((f) => f.nombre)
+      .sort((a, b) => a.localeCompare(b)),
+  );
+  const BUENAS = ["Inter", "Roboto", "Open Sans", "Noto Sans", "Lato", "Source Sans 3", "IBM Plex Sans", "Nunito Sans", "Work Sans", "Calibri", "Verdana", "Tahoma"];
+  $effect(() => {
+    if (!fuenteElegida && aptas.length) fuenteElegida = BUENAS.find((b) => aptas.includes(b)) ?? aptas[0];
+  });
+  async function aplicarFuente(familia) {
+    if (familia && !fuenteSeguro) return (fuenteSeguro = true);
+    fuenteSeguro = false;
+    fuenteOcupado = true;
+    try {
+      await llamar("poner_fuente_sistema", { familia });
+      fuenteWin = familia;
+      fuenteHecho = true;
+    } catch (e) {
+      avisar("err", t("err.una"), String(e));
+    } finally {
+      fuenteOcupado = false;
+    }
+  }
+
   let nRespaldo = $state(0);
   respaldadas().then((n) => (nRespaldo = n)).catch(() => {});
 
@@ -83,7 +118,7 @@
     { etiqueta: t("aj.verRasgos"), pista: t("aj.verRasgosHint"), valor: ajustes.verRasgos, elegir: (v) => (ajustes.verRasgos = v), opciones: [[true, t("aj.mostrar")], [false, t("aj.ocultar")]] },
     { etiqueta: t("aj.buscarAct"), pista: t("aj.buscarActHint"), valor: ajustes.buscarActualizaciones, elegir: (v) => (ajustes.buscarActualizaciones = v), opciones: [[true, t("aj.si")], [false, t("aj.no")]] },
     { etiqueta: t("aj.escala"), pista: t("aj.escalaHint"), valor: ajustes.escala, elegir: (v) => (ajustes.escala = v), opciones: [[0.9, "90%"], [1, "100%"], [1.1, "110%"], [1.25, "125%"]] },
-    { etiqueta: t("aj.idioma"), pista: "", valor: ajustes.idioma, elegir: ponerIdioma, opciones: [["es", "español"], ["en", "english"], ["zh", "中文"], ["pt", "português"]] },
+    { etiqueta: t("aj.idioma"), pista: "", valor: ajustes.idioma, elegir: ponerIdioma, opciones: [["es", "español"], ["en", "english"], ["zh", "中文"], ["pt", "português"], ["ja", "日本語"]] },
   ]);
 
   // ---- copia de la biblioteca ----
@@ -173,14 +208,31 @@
 
       <div class="scroll" class:sinbarra={pestana === "acerca"}>
       {#if pestana === "ajustes"}
-        {#each filas as f (f.etiqueta)}
-          <div class="fila">
+        {#each filas as f, i (f.etiqueta)}
+          <!-- Con muchas opciones (los idiomas), los botones van debajo, a todo el ancho. -->
+          <div class="fila" class:apilada={f.opciones.length > 4}>
             <span class="txt">
               <span class="eti">{f.etiqueta}</span>
               {#if f.pista}<span class="pista">{f.pista}</span>{/if}
             </span>
             <Segmentado etiqueta={f.etiqueta} opciones={f.opciones.map(([valor, etiqueta]) => ({ valor, etiqueta }))} valor={f.valor} onelegir={f.elegir} />
           </div>
+          {#if i === 0}
+            <!-- Color de acento, justo debajo del tema: círculos en vez de texto. -->
+            <div class="fila">
+              <span class="txt">
+                <span class="eti">{t("aj.acento")}</span>
+                <span class="pista">{t("aj.acentoHint")}</span>
+              </span>
+              <span class="acentos" role="radiogroup" aria-label={t("aj.acento")}>
+                {#each Object.entries(ACENTOS) as [id, par] (id)}
+                  <button type="button" class="acento" class:win={id === "windows"} role="radio" aria-checked={ajustes.acento === id}
+                    title={t("acento." + id)} aria-label={t("acento." + id)}
+                    style="--c: {par[temaActual() === 'dark' ? 1 : 0]}" onclick={() => (ajustes.acento = id)}></button>
+                {/each}
+              </span>
+            </div>
+          {/if}
         {/each}
         <div class="fila">
           <span class="txt">
@@ -212,6 +264,43 @@
             <button type="button" class="boton" disabled={fuentes.ocupado} onclick={restaurar}>{t("aj.restaurar")}</button>
           </div>
         {/if}
+        <div class="fila fuentewin">
+          <span class="txt">
+            <span class="eti">{t("fw.titulo")} <span class="exp">{t("fw.experimental")}</span></span>
+            <span class="pista">{fuenteWin ? t("fw.ahora", { f: fuenteWin }) : t("fw.pista")}</span>
+          </span>
+          <span class="botones">
+            {#if fuenteWin}
+              <button type="button" class="boton" disabled={fuenteOcupado || !enTauri} onclick={() => aplicarFuente(null)}>{t("fw.volver")}</button>
+            {/if}
+          </span>
+          {#if !aptas.length}
+            <span class="pista aviso-fw" style="color: var(--ink2)">{t("fw.ninguna")}</span>
+          {:else}
+          <div class="fw-elegir">
+            <select bind:value={fuenteElegida} onchange={() => (fuenteSeguro = false)} disabled={!aptas.length}>
+              {#each aptas as n (n)}<option value={n}>{n}</option>{/each}
+            </select>
+            <button type="button" class="boton" class:peligro={fuenteSeguro} disabled={fuenteOcupado || !fuenteElegida || !enTauri} onclick={() => aplicarFuente(fuenteElegida)}>
+              {fuenteSeguro ? t("fw.seguro") : t("fw.aplicar")}
+            </button>
+          </div>
+          {/if}
+          {#if fuenteElegida && aptas.length}
+            <!-- Así se verían los menús y las ventanas de Windows -->
+            <div class="fw-previa" style:font-family={`"${fuenteElegida}", "Segoe UI"`}>
+              <div class="fw-barra"><span>{t("fw.archivo")}</span><span>{t("fw.edicion")}</span><span>{t("fw.ver")}</span></div>
+              <div class="fw-cuerpo"><b>{t("fw.ventana")}</b><span>{t("fw.texto")}</span></div>
+            </div>
+          {/if}
+          {#if fuenteSeguro}<span class="pista aviso-fw">{t("fw.aviso")}</span>{/if}
+          {#if fuenteHecho}
+            <div class="fw-hecho">
+              <span class="pista">{t("fw.cerrarSesion")}</span>
+              <button type="button" class="boton" onclick={() => llamar("cerrar_sesion").catch(() => {})}>{t("fw.cerrarAhora")}</button>
+            </div>
+          {/if}
+        </div>
         <div class="prueba">
           <span class="eti">{t("defSample")}</span>
           <input bind:value={ajustes.textoPrueba} placeholder={t("defaultSample")} spellcheck="false" />
@@ -290,6 +379,14 @@
 </div>
 
 <style>
+  .acentos { display: flex; gap: 8px; align-items: center; }
+  .acento { position: relative; width: 22px; height: 22px; padding: 0; border: 0; border-radius: 50%; background: var(--c); cursor: pointer; transition: transform 0.15s cubic-bezier(0.3, 1.4, 0.5, 1); }
+  .acento:hover { transform: scale(1.12); }
+  .acento[aria-checked="true"] { box-shadow: 0 0 0 2px var(--win), 0 0 0 4px var(--c); }
+  /* «el de windows»: el color con el logo de cuatro ventanitas encima */
+  .acento.win::after { content: ""; position: absolute; inset: 6px; background:
+    linear-gradient(#fff, #fff) 0 0 / 4px 4px no-repeat, linear-gradient(#fff, #fff) 100% 0 / 4px 4px no-repeat,
+    linear-gradient(#fff, #fff) 0 100% / 4px 4px no-repeat, linear-gradient(#fff, #fff) 100% 100% / 4px 4px no-repeat; opacity: 0.9; }
   .velo { position: absolute; inset: 0; z-index: 15; background: var(--velo); display: flex; align-items: center; justify-content: center; animation: tf-fade 0.15s ease-out; }
   .modal {
     width: 680px;
@@ -358,6 +455,9 @@
   }
   .cerrar:hover { background: var(--line2); color: var(--ink); }
   h2 { margin: 0; font-size: var(--fs-title); font-weight: 700; letter-spacing: -0.02em; }
+  .fila.apilada { flex-direction: column; align-items: stretch; gap: 10px; }
+  .fila.apilada :global(.seg) { width: 100%; }
+  .fila.apilada :global(.seg > *) { flex: 1; }
   .fila { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding-bottom: 14px; border-bottom: 1px solid var(--line); }
   .txt { display: flex; flex-direction: column; gap: 3px; }
   .eti { font-size: var(--fs-body); font-weight: 600; }
@@ -369,6 +469,17 @@
   .boton { flex: none; height: 28px; padding: 0 12px; border: 0; border-radius: 999px; background: var(--chip); color: var(--ink); font: 600 var(--fs-small) var(--sans); }
   .boton:hover:not(:disabled) { background: var(--ink); color: var(--win); }
   .boton.suelto { align-self: flex-start; }
+  .boton.peligro { background: var(--red); color: #fff; }
+  .fuentewin { flex-wrap: wrap; row-gap: 10px; }
+  .exp { margin-left: 4px; padding: 1px 6px; border-radius: 999px; background: var(--chip); color: var(--ink2); font-size: var(--fs-meta); font-weight: 600; }
+  .fw-elegir { flex-basis: 100%; display: flex; gap: 8px; }
+  .fw-elegir select { flex: 1; min-width: 0; height: 28px; padding: 0 8px; border: 0; border-radius: 8px; background: var(--field); color: var(--ink); box-shadow: inset 0 0 0 1px var(--line2); font: var(--fs-body) var(--sans); }
+  .fw-previa { flex-basis: 100%; border-radius: 10px; overflow: hidden; background: var(--field); box-shadow: 0 0 0 1px var(--line2); font-size: 13px; }
+  .fw-barra { display: flex; gap: 18px; padding: 6px 12px; background: var(--side); border-bottom: 1px solid var(--line); }
+  .fw-cuerpo { display: flex; flex-direction: column; gap: 2px; padding: 10px 12px; }
+  .fw-cuerpo b { font-weight: 700; font-size: 15px; }
+  .aviso-fw { flex-basis: 100%; color: var(--red); }
+  .fw-hecho { flex-basis: 100%; display: flex; align-items: center; justify-content: space-between; gap: 10px; }
   .atajos { display: grid; grid-template-columns: auto 1fr; gap: 10px 14px; font-size: var(--fs-body); color: var(--ink2); }
   .teclas { justify-self: start; display: flex; gap: 3px; padding: 4px; margin: -4px; border: 0; border-radius: 8px; background: transparent; transition: background-color 0.15s, box-shadow 0.15s; }
   button.teclas:hover { background: var(--hov); }

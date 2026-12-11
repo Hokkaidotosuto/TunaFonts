@@ -170,6 +170,8 @@ pub fn alternar(
     activar: bool,
     desbloqueadas: bool,
     apagadas_carpeta: &mut HashSet<String>,
+    // Solo estos archivos de esas familias (estilos sueltos); None = la familia entera.
+    solo: Option<&HashSet<String>>,
 ) -> Resultado {
     let quiero: HashSet<String> = familias.iter().map(|f| f.to_lowercase()).collect();
     let mut r = Resultado::default();
@@ -178,6 +180,9 @@ pub fn alternar(
     for e in entradas {
         let fams = familias_de(cache, e);
         if !fams.iter().any(|f| quiero.contains(&f.to_lowercase())) || e.activa == activar {
+            continue;
+        }
+        if solo.is_some_and(|s| !s.contains(&clave_ruta(&e.ruta))) {
             continue;
         }
         let nombre = fams.first().cloned().unwrap_or_else(|| nombre_archivo(&e.ruta));
@@ -362,6 +367,7 @@ pub fn aplicar_sistema(ent: &Entorno, ops: &[sistema::Op], r: &mut Resultado) {
         if let Some(err) = err {
             let n = match op {
                 sistema::Op::Desactivar { ruta, .. } | sistema::Op::Activar { ruta, .. } | sistema::Op::Instalar { ruta, .. } => nombre_archivo(ruta),
+                sistema::Op::FuenteSistema { .. } => "segoe ui".into(),
             };
             r.errores.push(format!("{n}: {err}"));
             if let sistema::Op::Desactivar { ruta, .. } = op {
@@ -393,6 +399,8 @@ pub fn aplicar_sistema(ent: &Entorno, ops: &[sistema::Op], r: &mut Resultado) {
                     win::cargar(ruta, false);
                 }
             }
+            // No pasa por aquí (va con su propio comando), pero el match lo pide.
+            sistema::Op::FuenteSistema { .. } => {}
         }
     }
     if let Err(e) = poner_de_windows_apuntadas(ent, &apuntadas) {

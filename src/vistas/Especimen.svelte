@@ -3,11 +3,15 @@
   // real de la fuente (tabla cmap; clic para copiar), los estilos y la ruta.
   import { ChevronLeft, FolderOpen } from "@lucide/svelte";
   import Corazon from "../componentes/Corazon.svelte";
+  import Interruptor from "../componentes/Interruptor.svelte";
   import { estiloDe, caracteres, mostrarEnExplorador, llamar } from "../lib/fuentes.svelte.js";
   import { avisar } from "../lib/avisos.svelte.js";
   import { t } from "../lib/i18n.svelte.js";
 
-  let { f, muestra, fav, bloqueada, volver, onvolver, onalternar, onfav } = $props();
+  let { f, muestra, fav, bloqueada, volver, onvolver, onalternar, onestilo, onfav } = $props();
+  // Estilos sueltos: solo tiene sentido si la familia tiene más de un archivo.
+  const porEstilo = $derived(!bloqueada && new Set(f.estilos.map((s) => s.archivo)).size > 1);
+  const encendido = (s) => !(f.apagados ?? []).includes(s.archivo);
 
 
   const e = $derived(estiloDe(f));
@@ -156,7 +160,10 @@
   <div class="bloque">
     <span class="etiqueta">{t("estilos.titulo", { n: f.estilos.length })}</span>
     {#each f.estilos as s (s.nombre + s.peso + s.cursiva)}
-      <div class="estilo">
+      <div class="estilo" class:con={porEstilo} class:off={porEstilo && !encendido(s)}>
+        {#if porEstilo}
+          <Interruptor activa={encendido(s)} titulo={encendido(s) ? t("estilo.desactivar") : t("estilo.activar")} onclick={() => onestilo(s)} tam={16} />
+        {/if}
         <span class="n">{s.nombre}</span>
         <span class="linea" style:font-family={estiloDe(f, s).familia} style:font-weight={estiloDe(f, s).peso} style:font-style={estiloDe(f, s).cursiva ? "italic" : "normal"} style:font-size="26px">{muestra}</span>
       </div>
@@ -288,6 +295,10 @@
   .rodando .glifo { transition: none; }
   .estilo { display: flex; flex-direction: column; gap: 1px; padding: 6px 0; }
   .estilo .n { font-size: var(--fs-meta); color: var(--ink3); }
+  /* Con interruptor: el círculo a la izquierda, a la altura del nombre. */
+  .estilo.con { display: grid; grid-template-columns: 16px minmax(0, 1fr); column-gap: 12px; align-items: center; }
+  .estilo.con .linea { grid-column: 2; }
+  .estilo.off .linea { opacity: 0.38; }
   .aviso-dup { padding: 12px 14px; border-radius: 12px; background: var(--chip); align-items: flex-start; }
   .pista-dup { font-size: var(--fs-body); color: var(--ink2); }
   .rasgos { display: flex; flex-wrap: wrap; gap: 6px; }

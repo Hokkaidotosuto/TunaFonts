@@ -3,9 +3,11 @@
   import Interruptor from "./Interruptor.svelte";
   import Corazon from "./Corazon.svelte";
   import { t } from "../lib/i18n.svelte.js";
+  import { estilosActivos } from "../lib/fuentes.svelte.js";
   import { encajar } from "../lib/encajar.js";
 
   let { f, estilo, sel, fav, bloqueada, motivo, onsel, onabrir, onalternar, onfav, onarrastre, oncontexto } = $props();
+  const parte = $derived(estilosActivos(f));
   const on = $derived(f.activa || bloqueada);
   const aa = $derived(f.categoria === "otros" ? "あ" : "Aa");
 </script>
@@ -22,7 +24,7 @@
     <span use:encajar={{ texto: aa, familia: estilo.familia, peso: estilo.peso, cursiva: estilo.cursiva, base: 64, margen: 12 }}>{aa}</span>
   </div>
   <div class="pie">
-    <Interruptor activa={f.activa} {bloqueada} titulo={bloqueada ? motivo : f.activa ? t("deactivate") : t("activate")} onclick={onalternar} tam={16} />
+    <Interruptor activa={f.activa} {bloqueada} titulo={bloqueada ? motivo : parte ? t("estilos.parte", parte) : f.activa ? t("deactivate") : t("activate")} parte={!!parte} onclick={onalternar} tam={16} />
     <span class="nombre">{f.nombre}</span>
     <button
       type="button"

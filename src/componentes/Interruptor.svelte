@@ -1,7 +1,8 @@
 <script>
   // El círculo de cada fuente: lleno con check = activa, aro = inactiva,
   // gris con candado = del sistema (no se puede tocar).
-  let { activa, bloqueada, titulo, onclick, tam = 18, abajo = "0px" } = $props();
+  // parte = activa pero con algún estilo apagado: una raya en vez del check.
+  let { activa, bloqueada, titulo, onclick, tam = 18, abajo = "0px", parte = false } = $props();
 </script>
 
 {#if bloqueada}
@@ -28,7 +29,11 @@
     }}
     ondblclick={(e) => e.stopPropagation()}
   >
-    {#if activa}
+    {#if activa && parte}
+      <svg width={tam * 0.56} height={tam * 0.56} viewBox="0 0 12 12" fill="none" stroke="var(--win)" stroke-width="2.3" stroke-linecap="round" aria-hidden="true">
+        <path d="M3 6h6" />
+      </svg>
+    {:else if activa}
       <svg width={tam * 0.56} height={tam * 0.56} viewBox="0 0 12 12" fill="none" stroke="var(--win)" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
         <path d="M2.3 6.4 4.9 8.9 9.7 3.4" />
       </svg>
