@@ -117,6 +117,34 @@ svg.lucide { display: block; flex: none; }
   }
 }
 
+/* ---- Japonés (ja): las mismas razones que el chino, más abajo -----------
+   Kanji y kana tampoco tienen mayúsculas ni piden tracking negativo, y la fuente
+   japonesa de la interfaz de Windows (Yu Gothic UI, o Meiryo UI en Windows 10
+   antiguos) va primero para que la línea base cuadre.
+   ------------------------------------------------------------------------ */
+:root:lang(ja) {
+  --sans: "Yu Gothic UI", "Meiryo UI", "Noto Sans JP", "Hiragino Sans", Archivo, "Segoe UI", sans-serif;
+}
+:root:lang(ja) .etiqueta,
+:root:lang(ja) aside .titulo,
+:root:lang(ja) .barra .tit {
+  font-size: var(--fs-small);
+  letter-spacing: 0.02em;
+  text-transform: none;
+}
+:root:lang(ja) .titulo,
+:root:lang(ja) h2,
+:root:lang(ja) .dato .n {
+  letter-spacing: normal;
+}
+:root:lang(ja) .cuenta,
+:root:lang(ja) .num {
+  font-family: var(--sans);
+}
+:root:lang(ja) .que {
+  line-height: 1;
+}
+
 /* ---- Chino (zh): tipografía, sólo bajo <html lang="zh"> -------------------
    Nada de esto toca el español ni el inglés.
    1. Los rótulos de sección usaban medidas de versalita latina (10.5px,

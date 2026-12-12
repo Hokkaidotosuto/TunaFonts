@@ -140,7 +140,9 @@ async fn fuentes_actualizar(app: AppHandle) -> Result<Value, String> {
 }
 
 #[tauri::command]
-async fn alternar(app: AppHandle, familias: Vec<String>, activar: bool, desbloqueadas: bool) -> Result<Salida, String> {
+async fn alternar(app: AppHandle, familias: Vec<String>, activar: bool, desbloqueadas: bool, archivos: Option<Vec<String>>) -> Result<Salida, String> {
+    // Con `archivos`, solo esos estilos de la familia (activar estilos sueltos).
+    let solo: Option<std::collections::HashSet<String>> = archivos.map(|v| v.iter().map(|a| fuentes::clave_ruta(Path::new(a))).collect());
     fondo(move || {
         let estado = app.state::<Estado>();
         let entradas = estado.entradas();
@@ -148,7 +150,7 @@ async fn alternar(app: AppHandle, familias: Vec<String>, activar: bool, desbloqu
             let mut cache = estado.cache.lock().unwrap();
             cache.actualizar(&entradas);
             let mut apagadas = estado.apagadas.lock().unwrap();
-            cambios::alternar(&estado.ent, &entradas, &cache, &familias, activar, desbloqueadas, &mut apagadas)
+            cambios::alternar(&estado.ent, &entradas, &cache, &familias, activar, desbloqueadas, &mut apagadas, solo.as_ref())
         };
         estado.guardar_marcas();
         let (familias, _) = estado.refrescar();
@@ -365,6 +367,33 @@ async fn restaurar_sistema(app: AppHandle) -> Result<Salida, String> {
         Ok(Salida { familias, resultado: r })
     })
     .await
+}
+
+/// Fuente de la interfaz de Windows (experimental): la que sustituye a Segoe UI, o None.
+#[tauri::command]
+fn fuente_sistema() -> Option<String> {
+    fuentes::sistema::fuente_sistema()
+}
+
+/// Cambia la fuente de la interfaz de Windows (Some) o vuelve a Segoe UI (None).
+/// Pide permisos de administrador; se ve al cerrar sesión y volver a entrar.
+#[tauri::command]
+async fn poner_fuente_sistema(app: AppHandle, familia: Option<String>) -> Result<(), String> {
+    fondo(move || {
+        let estado = app.state::<Estado>();
+        let r = fuentes::sistema::pedir(&estado.ent, &[fuentes::sistema::Op::FuenteSistema { familia }])?;
+        match r.hechas.into_iter().next().flatten() {
+            Some(err) => Err(err),
+            None => Ok(()),
+        }
+    })
+    .await
+}
+
+/// Cierra la sesión de Windows (para ver la fuente nueva). Solo cuando lo pulsa el usuario.
+#[tauri::command]
+fn cerrar_sesion() -> Result<(), String> {
+    std::process::Command::new("shutdown").arg("/l").spawn().map(|_| ()).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -648,11 +677,13 @@ fn windows_oscuro() -> bool {
 fn idioma_windows() -> &'static str {
     // SAFETY: sin argumentos; devuelve el LANGID de la interfaz del usuario.
     let langid = unsafe { windows_sys::Win32::Globalization::GetUserDefaultUILanguage() };
-    // 0x0a = español, 0x04 = chino (simplificado y tradicional comparten primario).
+    // 0x0a = español, 0x04 = chino (simplificado y tradicional comparten primario),
+    // 0x16 = portugués, 0x11 = japonés.
     match langid & 0x3ff {
         0x0a => "es",
         0x04 => "zh",
         0x16 => "pt",
+        0x11 => "ja",
         _ => "en",
     }
 }
@@ -689,6 +720,9 @@ pub fn run() {
             fuentes_guardadas,
             fuentes_actualizar,
             alternar,
+            fuente_sistema,
+            poner_fuente_sistema,
+            cerrar_sesion,
             alternar_carpeta,
             desinstalar,
             info_fuente,

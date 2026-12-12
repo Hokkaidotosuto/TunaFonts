@@ -326,6 +326,14 @@
     if (r?.cambiadas) avisar("ok", t(activar ? "ok.activada" : "ok.desactivada", { n: f.nombre }), activar ? t("ok.yaSale") : "");
   }
 
+  // Un estilo suelto desde el espécimen (los de un mismo .ttc van juntos: comparten archivo).
+  async function alternarEstilo(f, s) {
+    const activar = (f.apagados ?? []).includes(s.archivo);
+    const r = await alternar([f.nombre], activar, ajustes.desbloqueadas, [s.archivo]);
+    const n = `${f.nombre} ${s.nombre}`;
+    if (r?.cambiadas) avisar("ok", t(activar ? "ok.activada" : "ok.desactivada", { n }), activar ? t("ok.yaSale") : "");
+  }
+
   async function alternarVarias(nombres, activar, limpiar = true) {
     const fs = nombres.map((n) => fuentes.lista.find((f) => f.nombre === n)).filter(Boolean);
     const bloq = fs.filter(bloqueada).length;
@@ -792,6 +800,7 @@
         volver={seccion === "favoritas" ? t("favorites") : coleccion ? coleccion.nombre : t("sec.instaladas")}
         onvolver={() => (detalle = null)}
         onalternar={() => alternarUna(detalleF)}
+        onestilo={(s) => alternarEstilo(detalleF, s)}
         onfav={() => alternarFavorita(detalleF.nombre)}
       />
     {:else if comparadas.length}

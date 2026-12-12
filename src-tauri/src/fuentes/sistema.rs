@@ -25,6 +25,62 @@ pub enum Op {
     Activar { respaldo: PathBuf, ruta: PathBuf, valor: String, datos: String },
     /// Copiar a C:\Windows\Fonts y registrar en HKLM.
     Instalar { origen: PathBuf, ruta: PathBuf, valor: String, datos: String },
+    /// Fuente de la interfaz de Windows (experimental): con Some, Segoe UI se
+    /// sustituye por esa familia; con None, se vuelve a Segoe UI.
+    FuenteSistema { familia: Option<String> },
+}
+
+/// Sustituciones de nombres de fuente de Windows (HKLM).
+pub const CLAVE_SUSTITUTOS: &str = r"Software\Microsoft\Windows NT\CurrentVersion\FontSubstitutes";
+
+/// Las entradas de Segoe UI de texto (normal, negrita, light…). Nunca Emoji,
+/// Symbol, Historic ni Variable: de esas salen los emojis e iconos de Windows.
+fn es_segoe_texto(nombre: &str) -> bool {
+    let n = nombre.to_ascii_lowercase();
+    n.starts_with("segoe ui") && n.ends_with("(truetype)") && !["emoji", "symbol", "historic", "variable"].iter().any(|x| n.contains(x))
+}
+
+/// Qué familia sustituye ahora a Segoe UI (None = la de siempre).
+pub fn fuente_sistema() -> Option<String> {
+    registro::leer(registro::hklm(), CLAVE_SUSTITUTOS)
+        .into_iter()
+        .find(|(n, _)| n.eq_ignore_ascii_case("Segoe UI"))
+        .map(|(_, d)| d)
+        .filter(|d| !d.trim().is_empty())
+}
+
+fn cambiar_fuente_sistema(p: &Peticion, familia: Option<&str>) -> Result<(), String> {
+    let hklm = registro::hklm();
+    let copia = p.respaldo.join("segoe-ui.json");
+    match familia {
+        Some(f) => {
+            if f.trim().is_empty() || f.len() > 100 || f.chars().any(|c| c.is_control()) {
+                return Err("nombre de fuente no válido".into());
+            }
+            // La copia, solo la primera vez: así siempre guarda los valores de Windows.
+            if !copia.exists() {
+                let originales: Vec<(String, String)> = registro::leer(hklm, &p.clave).into_iter().filter(|(n, _)| es_segoe_texto(n)).collect();
+                if originales.is_empty() {
+                    return Err("no se encuentra segoe ui en el registro".into());
+                }
+                fs::create_dir_all(&p.respaldo).map_err(|e| e.to_string())?;
+                fs::write(&copia, serde_json::to_vec(&originales).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+            }
+            for (n, _) in registro::leer(hklm, &p.clave).into_iter().filter(|(n, _)| es_segoe_texto(n)) {
+                registro::poner(hklm, &p.clave, &n, "")?;
+            }
+            registro::poner(hklm, CLAVE_SUSTITUTOS, "Segoe UI", f)
+        }
+        None => {
+            let originales: Vec<(String, String)> = fs::read(&copia).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+            for (n, d) in &originales {
+                registro::poner(hklm, &p.clave, n, d)?;
+            }
+            let _ = registro::quitar(hklm, CLAVE_SUSTITUTOS, "Segoe UI");
+            let _ = fs::remove_file(&copia);
+            Ok(())
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -118,6 +174,7 @@ fn una(p: &Peticion, op: &Op, reiniciar: &mut bool) -> Result<(), String> {
             fs::copy(origen, ruta).map_err(|e| e.to_string())?;
             registro::poner(hklm, &p.clave, valor, datos)
         }
+        Op::FuenteSistema { familia } => cambiar_fuente_sistema(p, familia.as_deref()),
     }
 }
 

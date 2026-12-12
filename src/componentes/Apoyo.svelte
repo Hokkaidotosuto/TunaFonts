@@ -22,6 +22,11 @@
     if (enTauri) import("@tauri-apps/api/core").then(({ invoke }) => invoke("abrir_web", { cual: "kofi" }).catch(() => {}));
     toca = false;
   }
+  // Para quien no puede pagar un café: una estrella en GitHub también ayuda a que lo encuentre más gente.
+  function estrella() {
+    if (enTauri) import("@tauri-apps/api/core").then(({ invoke }) => invoke("abrir_web", { cual: "repo" }).catch(() => {}));
+    toca = false;
+  }
 </script>
 
 {#if ver}
@@ -29,6 +34,7 @@
     <div class="txt">
       <b>{t("apoyo.titulo")}</b>
       <span>{t("apoyo.texto")}</span>
+      <button type="button" class="estrella" onclick={estrella}>{t("apoyo.estrella")}</button>
     </div>
     <div class="botones">
       <button type="button" class="no" onclick={() => (toca = false)}>{t("act.ahoraNo")}</button>
@@ -54,6 +60,8 @@
   .txt { display: flex; flex-direction: column; gap: 2px; font-size: var(--fs-small); line-height: 1.35; }
   .txt b { font-weight: 600; }
   .txt span { color: var(--ink2); }
+  .estrella { align-self: flex-start; height: auto; padding: 2px 0 0; background: none; color: var(--ink2); font-weight: 500; text-decoration: underline; text-underline-offset: 2px; text-decoration-color: var(--line2); white-space: normal; text-align: left; }
+  .estrella:hover { color: var(--ink); text-decoration-color: currentColor; }
   .botones { grid-column: 1 / -1; display: flex; justify-content: flex-end; gap: 4px; }
   button { white-space: nowrap; height: 26px; padding: 0 10px; border-radius: 999px; border: 0; font: 600 var(--fs-small) var(--sans); transition: background-color 0.15s, color 0.15s, opacity 0.15s; }
   .no { background: transparent; color: var(--ink2); }

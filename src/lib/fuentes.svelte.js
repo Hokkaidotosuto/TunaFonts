@@ -147,10 +147,11 @@ export async function desinstalar(nombres) {
 }
 
 /** Activa o desactiva familias. Devuelve el resultado de Rust. */
-export async function alternar(nombres, activar, desbloqueadas) {
+/** Activa estilos sueltos con `archivos` (rutas de esos estilos); sin él, la familia entera. */
+export async function alternar(nombres, activar, desbloqueadas, archivos = null) {
   fuentes.ocupado = true;
   try {
-    const r = await llamar("alternar", { familias: nombres, activar, desbloqueadas });
+    const r = await llamar("alternar", { familias: nombres, activar, desbloqueadas, archivos });
     poner(r.familias);
     const x = resumen(r);
     if (x.reiniciar) avisar("warn", t("aviso.reiniciar"), t("aviso.reiniciarTexto"));
@@ -161,6 +162,14 @@ export async function alternar(nombres, activar, desbloqueadas) {
   } finally {
     fuentes.ocupado = false;
   }
+}
+
+/** Si la familia está activa solo en parte: { a: estilos encendidos, n: total }; si no, null. */
+export function estilosActivos(f) {
+  if (!f.activa || !f.apagados?.length) return null;
+  const n = f.estilos.length;
+  const a = f.estilos.filter((s) => !f.apagados.includes(s.archivo)).length;
+  return a < n ? { a, n } : null;
 }
 
 /** Todo lo de una carpeta vigilada (o subcarpeta), con sus subcarpetas. */
