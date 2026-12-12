@@ -663,28 +663,6 @@ fn script_inicio(inicio: &Value) -> String {
     )
 }
 
-/// Color de acento de Windows, en dos tonos: uno oscuro que se lee bien sobre el
-/// tema claro y otro claro para el tema oscuro. Sale de la paleta que Windows
-/// guarda en el registro (AccentPalette: 8 colores RGBA, del más claro al más
-/// oscuro); si no está, del color de acento suelto (AccentColor, en ABGR).
-fn acento_windows() -> Option<[String; 2]> {
-    let hex = |r: u8, g: u8, b: u8| format!("#{r:02x}{g:02x}{b:02x}");
-    let hkcu = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER);
-    if let Ok(p) = hkcu
-        .open_subkey(r"Software\Microsoft\Windows\CurrentVersion\Explorer\Accent")
-        .and_then(|k| k.get_raw_value("AccentPalette"))
-    {
-        let b = p.bytes;
-        if b.len() >= 32 {
-            // 0-2 claros, 3 el acento, 4-6 oscuros.
-            return Some([hex(b[16], b[17], b[18]), hex(b[4], b[5], b[6])]);
-        }
-    }
-    let abgr = hkcu.open_subkey(r"Software\Microsoft\Windows\DWM").and_then(|k| k.get_value::<u32, _>("AccentColor")).ok()?;
-    let (r, g, b) = ((abgr & 0xff) as u8, ((abgr >> 8) & 0xff) as u8, ((abgr >> 16) & 0xff) as u8);
-    Some([hex(r, g, b), hex(r, g, b)])
-}
-
 /// Tema oscuro de Windows (apps), para la primera vez que se abre.
 fn windows_oscuro() -> bool {
     winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER)
@@ -834,7 +812,6 @@ pub fn run() {
                 "ajustes": ajustes,
                 "version": app.package_info().version.to_string(),
                 "idiomaSistema": idioma_windows(),
-                "acentoWindows": acento_windows(),
             });
 
             WebviewWindowBuilder::new(app, "main", WebviewUrl::default())

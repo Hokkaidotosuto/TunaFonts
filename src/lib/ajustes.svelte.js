@@ -49,8 +49,6 @@ const POR_DEFECTO = {
   categorias: {},
   // Texto de prueba por defecto ("" = el de siempre del idioma).
   textoPrueba: "",
-  // Color de acento: tuna (el rojo de siempre), uno de la lista o "windows".
-  acento: "tuna",
   atajos: { ...ATAJOS },
   vista: "lista",
   tamano: 30,
@@ -71,18 +69,6 @@ export function ponerIdioma(idioma) {
   ajustes.idioma = idioma;
   ajustes.idiomaElegido = true;
 }
-
-// Colores de acento: [tema claro, tema oscuro]. El oscuro es más luminoso para
-// que se lea igual sobre el fondo negro. «windows» lo pasa Rust al arrancar.
-export const ACENTOS = {
-  tuna: ["#c8102e", "#e5384a"],
-  azul: ["#1f5fd6", "#6b9cff"],
-  violeta: ["#7a3fd1", "#a98bff"],
-  verde: ["#0f7b74", "#3cc0b4"],
-  naranja: ["#c2410c", "#ff8a4c"],
-  windows: inicio.acentoWindows ?? ["#0067c0", "#4cc2ff"],
-};
-const rgba = (hex, a) => `rgba(${parseInt(hex.slice(1, 3), 16)}, ${parseInt(hex.slice(3, 5), 16)}, ${parseInt(hex.slice(5, 7), 16)}, ${a})`;
 
 // Tema que se ve ahora mismo (resuelve el null con el de Windows).
 const oscuroSistema = matchMedia("(prefers-color-scheme: dark)");
@@ -115,20 +101,6 @@ $effect.root(() => {
     } else {
       html.dataset.theme = tema;
       quitar();
-    }
-  });
-  // Acento: pisa --red (y su versión suave para la selección) en toda la app.
-  $effect(() => {
-    const oscuro = temaActual() === "dark";
-    const par = ACENTOS[ajustes.acento] ?? ACENTOS.tuna;
-    const c = par[oscuro ? 1 : 0];
-    const st = document.documentElement.style;
-    if (ajustes.acento === "tuna" || !ACENTOS[ajustes.acento]) {
-      st.removeProperty("--red");
-      st.removeProperty("--sel");
-    } else {
-      st.setProperty("--red", c);
-      st.setProperty("--sel", rgba(c, oscuro ? 0.1 : 0.06));
     }
   });
   // Escala de la interfaz: el zoom de la ventana, como Ctrl + en un navegador.
