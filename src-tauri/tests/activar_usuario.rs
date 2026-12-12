@@ -56,7 +56,7 @@ fn instalar_desactivar_y_activar_una_de_usuario() {
 
     // Desactivar: fuera del registro y a la carpeta de la app, sin borrar.
     let mut apagadas = HashSet::new();
-    let r = cambios::alternar(&ent, &entradas, &cache, &["Gochi Hand".into()], false, false, &mut apagadas);
+    let r = cambios::alternar(&ent, &entradas, &cache, &["Gochi Hand".into()], false, false, &mut apagadas, None);
     assert_eq!(r.cambiadas, 1, "{:?}", r.errores);
     assert!(!instalada.exists());
     assert!(registro::leer(registro::hkcu(), &ent.clave_usuario).is_empty());
@@ -70,11 +70,11 @@ fn instalar_desactivar_y_activar_una_de_usuario() {
     assert!(!f.activa);
 
     // Desactivar otra vez no hace nada.
-    let r = cambios::alternar(&ent, &entradas, &cache, &["Gochi Hand".into()], false, false, &mut apagadas);
+    let r = cambios::alternar(&ent, &entradas, &cache, &["Gochi Hand".into()], false, false, &mut apagadas, None);
     assert_eq!(r.cambiadas, 0);
 
     // Activar: vuelve a su sitio y a su entrada del registro.
-    let r = cambios::alternar(&ent, &entradas, &cache, &["Gochi Hand".into()], true, false, &mut apagadas);
+    let r = cambios::alternar(&ent, &entradas, &cache, &["Gochi Hand".into()], true, false, &mut apagadas, None);
     assert_eq!(r.cambiadas, 1, "{:?}", r.errores);
     assert!(instalada.is_file());
     let reg = registro::leer(registro::hkcu(), &ent.clave_usuario);
@@ -176,7 +176,7 @@ fn desinstalar_una_de_usuario_activa_y_otra_desactivada() {
     let entradas = fuentes::entradas(&ent, &[]);
     cache.actualizar(&entradas);
     let mut apagadas = HashSet::new();
-    cambios::alternar(&ent, &entradas, &cache, &familia, false, false, &mut apagadas);
+    cambios::alternar(&ent, &entradas, &cache, &familia, false, false, &mut apagadas, None);
     assert_eq!(fuentes::guardadas(&ent).len(), 1);
     let entradas = fuentes::entradas(&ent, &[]);
     cache.actualizar(&entradas);
