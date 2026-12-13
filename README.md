@@ -147,6 +147,15 @@ App data (cache, deactivated fonts, system font backups) is kept in `%APPDATA%\e
 
 Want tuna-fonts in your language? [Open an issue](https://github.com/atunfrito/tuna-fonts/issues/new/choose) and you'll get a simple sheet with all the texts, no coding needed.
 
+## Code signing policy
+
+Free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by [SignPath Foundation](https://signpath.org/). *(Applied for: releases are not signed yet. Until then, check the SHA-256 listed in each release.)*
+
+- **Committers and reviewers:** [atunfrito](https://github.com/atunfrito), the only maintainer. Pull requests from contributors are reviewed before merging.
+- **Approvers:** [atunfrito](https://github.com/atunfrito). Every release is built by GitHub Actions from a tagged commit of this repository ([`release.yml`](.github/workflows/release.yml)) and approved by hand.
+- **Privacy:** this program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it. The only network requests are the ones described in [Privacy](#privacy): Google Fonts, when you open Discover, and one request to GitHub on startup to check for updates, which you can turn off in the settings.
+- **System changes:** anything that touches Windows itself (installing fonts for all users, the experimental Windows font) asks for confirmation and admin rights first, and can be undone from the app.
+
 ## License
 
 [MIT](LICENSE). The fonts bundled for the interface (Archivo, JetBrains Mono and Gochi Hand) are under the SIL Open Font License; see [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
@@ -185,6 +194,8 @@ Para instalarla, baja `tuna-fonts_x.y.z_x64-setup.exe` de la [última versión](
 Lo único que sale a internet: Google Fonts cuando usas Descubrir, y una consulta a GitHub al abrir para ver si hay versión nueva (se desactiva en ajustes). Para enterarte de cada versión: *Watch → Custom → Releases*. ¿Algún fallo? [Abre un aviso](https://github.com/atunfrito/tuna-fonts/issues/new/choose), en español o en inglés. Y si te ahorra tiempo, puedes [invitarme a un café en Ko-fi](https://ko-fi.com/atunfrito); la app es y seguirá siendo gratis. ¿Sin un euro? Una estrella en GitHub también ayuda a que la encuentre más gente.
 
 Gracias a quienes me habéis invitado a un café: **Manuel Pedrozo**.
+
+**Firma del código:** se ha pedido la firma gratuita de [SignPath Foundation](https://signpath.org/) para proyectos de código abierto (ver *Code signing policy* arriba). Mientras tanto, cada versión trae su SHA-256.
 
 Para compilarla tú hace falta Node 22+, Rust y WebView2:
 
