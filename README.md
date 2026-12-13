@@ -16,9 +16,6 @@ Your fonts, tidy and at hand. No accounts, no ads, nothing sent anywhere.
   <img src="docs/list-light.png" alt="tuna-fonts showing the installed fonts as a list, each one previewed with the sample text">
 </picture>
 
-> "I've been designing and editing books for over 10 years and have tried several font managers. This one is formidable, and it has no conflicts with professional design software: the whole Adobe 2027 suite picks up the fonts through tuna-fonts."
-> — Manuel Pedrozo, book designer, Mexico ([on YouTube](https://youtu.be/MLACCeTwcZY), translated from Spanish)
-
 ## What it does
 
 - **See every font you have**, grouped by family, as a list or a grid. Each one is previewed with your own text, at the size you pick.
@@ -94,6 +91,8 @@ Every release from 0.2.0 on is built by GitHub Actions straight from the tagged 
 **Found a bug?** [Open an issue](https://github.com/atunfrito/tuna-fonts/issues/new/choose) — English or Spanish.
 **Like it?** tuna-fonts is free and will stay that way. If it saves you time, you can [buy me a coffee on Ko-fi](https://ko-fi.com/atunfrito). No money to spare? A star on GitHub helps more people find it.
 
+Thanks to everyone who has bought a coffee: **Manuel Pedrozo**.
+
 ### Build it yourself
 
 You need [Node 22+](https://nodejs.org), [Rust](https://rustup.rs) stable and the WebView2 runtime (already included in Windows 11).
@@ -162,9 +161,6 @@ Web: [atunfrito.es/tuna-fonts](https://atunfrito.es/tuna-fonts/es/)
 
 **El vídeo:** cómo lo hice, qué hace y lo que salió mal por el camino (3:44).
 
-> «Tengo más de 10 años diseñando y editando libros y he probado varios gestores de fuentes. Este gestor es formidable, no tiene ningún conflicto con programas de diseño profesional: toda la paquetería 2027 de Adobe toma las fuentes por medio de tuna-fonts.»
-> — Manuel Pedrozo, diseñador editorial, México ([en YouTube](https://youtu.be/MLACCeTwcZY))
-
 <a href="https://youtu.be/MLACCeTwcZY"><img src="docs/video.jpg" width="560" alt="Vídeo en YouTube: «Hice mi primera app con IA… y ya tiene más de mil descargas»"></a>
 
 - **Todas tus fuentes**, agrupadas por familia, en lista o cuadrícula, con tu propio texto de prueba y al tamaño que quieras.
@@ -187,6 +183,8 @@ Las fuentes del sistema vienen **bloqueadas y ocultas** por defecto. Se pueden d
 Para instalarla, baja `tuna-fonts_x.y.z_x64-setup.exe` de la [última versión](https://github.com/atunfrito/tuna-fonts/releases/latest) y ábrelo. Se instala solo para tu usuario, en `%LOCALAPPDATA%\Programs\tuna-fonts`, sin pedir permisos. Si tenías la 0.1.0, el instalador nuevo quita la vieja y conserva todos tus datos, también las fuentes desactivadas. Como el instalador no está firmado, Windows SmartScreen puede avisar la primera vez: «Más información → Ejecutar de todas formas».
 
 Lo único que sale a internet: Google Fonts cuando usas Descubrir, y una consulta a GitHub al abrir para ver si hay versión nueva (se desactiva en ajustes). Para enterarte de cada versión: *Watch → Custom → Releases*. ¿Algún fallo? [Abre un aviso](https://github.com/atunfrito/tuna-fonts/issues/new/choose), en español o en inglés. Y si te ahorra tiempo, puedes [invitarme a un café en Ko-fi](https://ko-fi.com/atunfrito); la app es y seguirá siendo gratis. ¿Sin un euro? Una estrella en GitHub también ayuda a que la encuentre más gente.
+
+Gracias a quienes me habéis invitado a un café: **Manuel Pedrozo**.
 
 Para compilarla tú hace falta Node 22+, Rust y WebView2:
 
