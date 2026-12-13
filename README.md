@@ -16,6 +16,9 @@ Your fonts, tidy and at hand. No accounts, no ads, nothing sent anywhere.
   <img src="docs/list-light.png" alt="tuna-fonts showing the installed fonts as a list, each one previewed with the sample text">
 </picture>
 
+> "I've been designing and editing books for over 10 years and have tried several font managers. This one is formidable, and it has no conflicts with professional design software: the whole Adobe 2027 suite picks up the fonts through tuna-fonts."
+> — Manuel Pedrozo, book designer, Mexico ([on YouTube](https://youtu.be/MLACCeTwcZY), translated from Spanish)
+
 ## What it does
 
 - **See every font you have**, grouped by family, as a list or a grid. Each one is previewed with your own text, at the size you pick.
@@ -29,7 +32,7 @@ Your fonts, tidy and at hand. No accounts, no ads, nothing sent anywhere.
 - **Watched folders**: point it at a folder and its fonts are available while the app is open, without installing them. They can start deactivated, so a big library doesn't flood your font menus. Closing the window keeps it in the tray, so they stay available, and it can start with Windows (off by default).
 - **Categories** worked out from the font itself: sans serif, serif, script, display, monospace and other scripts. Wrong one? Change it by hand.
 - **Ctrl + mouse wheel** changes the preview size anywhere in the list.
-- Light and dark theme, Spanish, English, Simplified Chinese and Brazilian Portuguese (it starts in your Windows language), editable keyboard shortcuts.
+- Light and dark theme, Spanish, English, Simplified Chinese, Brazilian Portuguese and Japanese (it starts in your Windows language), editable keyboard shortcuts.
 - **Updates itself**: when there's a new version it tells you, and one click installs it. Only packages signed with the project's key are accepted.
 
 ### Type and see it everywhere
@@ -159,6 +162,9 @@ Web: [atunfrito.es/tuna-fonts](https://atunfrito.es/tuna-fonts/es/)
 
 **El vídeo:** cómo lo hice, qué hace y lo que salió mal por el camino (3:44).
 
+> «Tengo más de 10 años diseñando y editando libros y he probado varios gestores de fuentes. Este gestor es formidable, no tiene ningún conflicto con programas de diseño profesional: toda la paquetería 2027 de Adobe toma las fuentes por medio de tuna-fonts.»
+> — Manuel Pedrozo, diseñador editorial, México ([en YouTube](https://youtu.be/MLACCeTwcZY))
+
 <a href="https://youtu.be/MLACCeTwcZY"><img src="docs/video.jpg" width="560" alt="Vídeo en YouTube: «Hice mi primera app con IA… y ya tiene más de mil descargas»"></a>
 
 - **Todas tus fuentes**, agrupadas por familia, en lista o cuadrícula, con tu propio texto de prueba y al tamaño que quieras.
@@ -173,7 +179,7 @@ Web: [atunfrito.es/tuna-fonts](https://atunfrito.es/tuna-fonts/es/)
 - Favoritas también como lista de deseos: el corazón en Descubrir la guarda en favoritas sin instalarla.
 - Control + rueda del ratón cambia el tamaño de las muestras.
 - Categorías calculadas a partir de la propia fuente, y si alguna está mal, se cambia a mano.
-- Tema claro y oscuro, español, inglés, chino simplificado y portugués de Brasil (arranca en el idioma de Windows), y atajos de teclado editables.
+- Tema claro y oscuro, español, inglés, chino simplificado, portugués de Brasil y japonés (arranca en el idioma de Windows), y atajos de teclado editables.
 - Se actualiza sola: avisa de la versión nueva y se instala con un clic. Solo acepta paquetes firmados con la clave del proyecto.
 
 Las fuentes del sistema vienen **bloqueadas y ocultas** por defecto. Se pueden desbloquear en ajustes: pide permisos cada vez, guarda una copia antes de quitar nada y hay un botón para restaurarlas todas. Las imprescindibles para Windows no se tocan nunca. Las instaladas «para todos los usuarios», por ti o por programas como Office, no cuentan como del sistema: salen en la lista sin candado (cambiarlas pide permisos igualmente).
