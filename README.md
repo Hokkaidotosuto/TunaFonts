@@ -9,6 +9,8 @@ Your fonts, tidy and at hand. No accounts, no ads, nothing sent anywhere.
 
 [Website](https://atunfrito.es/tuna-fonts/) · [Video](https://youtu.be/MLACCeTwcZY) · [English](#what-it-does) · [Español](#en-español)
 
+<sub>Free and open source. If you like it, a star on GitHub helps more people find it. · Gratis y de código abierto. Si te gusta, una estrella en GitHub ayuda a que la encuentre más gente.</sub>
+
 </div>
 
 <picture>
