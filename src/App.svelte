@@ -54,14 +54,14 @@
   }
   function hacerCategoria(n, c) {
     ponerCategoria(n, c);
-    avisar("ok", c ? t("ok.categoria", { n: n.length === 1 ? n[0] : n.length, c: t("cat." + c) }) : t("ok.categoriaAuto", { n: n.length === 1 ? n[0] : n.length }), "");
+    avisar("ok", c ? t("ok.categoria", { n: n.length === 1 ? n[0] : n.length, c: t("cat." + c) }) : (n.length === 1 ? t("ok.categoriaAutoUna", { n: n[0] }) : t("ok.categoriaAuto", { n: n.length })), "");
   }
   async function hacerDesinstalar(n) {
     const r = await desinstalar(n);
     if (!r) return;
-    if (r.cambiadas) avisar("ok", t("ok.desinstaladas", { n: r.cambiadas }), t("ok.desinstaladasTexto"));
+    if (r.cambiadas) avisar("ok", t("ok.desinstaladas", { n: r.cambiadas }), t("ok.desinstaladasTexto", { n: r.cambiadas }));
     if (r.bloqueadas) avisar("warn", t("aviso.noDesinstalables", { n: r.bloqueadas }), t("aviso.noDesinstalablesTexto"));
-    if (r.apartadas) avisar("warn", t("aviso.apartadas", { n: r.apartadas }), t("aviso.apartadasTexto", { c: r.carpeta_apartadas ?? "" }));
+    if (r.apartadas) avisar("warn", t("aviso.apartadas", { n: r.apartadas }), t("aviso.apartadasTexto", { n: r.apartadas, c: r.carpeta_apartadas ?? "" }));
   }
   const CATS = ["sans", "serif", "script", "display", "mono", "otros"];
   const opcionesMenu = $derived.by(() => {
