@@ -8,7 +8,7 @@ use fuentes::{cache::Cache, cambios, Entorno, Familia, Origen};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
     sync::{mpsc, Mutex},
@@ -28,13 +28,30 @@ fn err(e: impl ToString) -> String {
     e.to_string()
 }
 
+/// Una fuente de carpeta vigilada cargada en esta sesión. `real` es el archivo
+/// que se le pasó a Windows: la propia ruta o, si es una entrada comprimida, la
+/// copia temporal que se descomprimió.
+#[derive(Clone)]
+struct Cargada {
+    real: PathBuf,
+    /// Fecha del archivo comprimido (nanosegundos); 0 si la fuente está suelta.
+    sello: u64,
+    de_archivo: bool,
+}
+
+fn sello_de_archivo(ruta: &Path) -> Option<u64> {
+    let (archivo, _) = fuentes::partir_archivo(ruta)?;
+    let m = fs::metadata(&archivo).ok()?;
+    Some(m.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos() as u64)
+}
+
 pub struct Estado {
     ent: Entorno,
     cache: Mutex<Cache>,
     /// Carpetas vigiladas.
     carpetas: Mutex<Vec<PathBuf>>,
     /// Fuentes de carpetas vigiladas cargadas ahora en la sesión.
-    cargadas: Mutex<HashSet<String>>,
+    cargadas: Mutex<HashMap<String, Cargada>>,
     /// Las que se han cambiado a mano en esta sesión respecto a lo normal
     /// (encendidas, o apagadas si `carpetas_apagadas`).
     apagadas: Mutex<HashSet<String>>,
@@ -60,6 +77,24 @@ impl Estado {
         let _ = fs::create_dir_all(&self.ent.datos);
         let _ = fs::write(self.archivo_marcas(), serde_json::to_vec(&marcas).unwrap_or_default());
     }
+    /// La ruta real que hay que darle a Windows para cargar `ruta`. Si es una
+    /// entrada comprimida, descomprime sus bytes a una copia temporal de la app
+    /// que AddFontResourceEx puede abrir.
+    fn materializar(&self, ruta: &Path) -> Option<PathBuf> {
+        if fuentes::partir_archivo(ruta).is_none() {
+            return Some(ruta.to_path_buf());
+        }
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        fuentes::clave_ruta(ruta).hash(&mut h);
+        let ext = ruta.extension().and_then(|e| e.to_str()).unwrap_or("ttf").to_ascii_lowercase();
+        let dir = self.ent.datos.join("zip-cargadas");
+        fs::create_dir_all(&dir).ok()?;
+        let destino = dir.join(format!("{:016x}.{ext}", h.finish()));
+        let datos = fuentes::datos_fuente(ruta, fuentes::TOPE_ENTRADA_ARCHIVO).ok()?;
+        fs::write(&destino, datos).ok()?;
+        Some(destino)
+    }
     fn entradas(&self) -> Vec<fuentes::Entrada> {
         let carpetas = self.carpetas.lock().unwrap().clone();
         let apagadas = self.apagadas.lock().unwrap();
@@ -81,6 +116,9 @@ impl Estado {
         (familias, leidas)
     }
     fn sincronizar_carpetas(&self, entradas: &[fuentes::Entrada]) {
+        if !self.ent.tocar_windows {
+            return;
+        }
         let mut cargadas = self.cargadas.lock().unwrap();
         let quiero: HashSet<String> = entradas
             .iter()
@@ -88,17 +126,38 @@ impl Estado {
             .map(|e| fuentes::clave_ruta(&e.ruta))
             .collect();
         let mut cambio = false;
-        for e in entradas.iter().filter(|e| e.origen == Origen::Carpeta) {
+        // Lo que ya no está activo, o cuyo archivo comprimido cambió, se descarga.
+        let mut bajar: Vec<String> = cargadas.keys().filter(|k| !quiero.contains(*k)).cloned().collect();
+        for e in entradas.iter().filter(|e| e.origen == Origen::Carpeta && e.activa) {
             let k = fuentes::clave_ruta(&e.ruta);
-            if quiero.contains(&k) && !cargadas.contains(&k) && win::cargar(&e.ruta, false) {
-                cargadas.insert(k);
+            if let Some(c) = cargadas.get(&k) {
+                if c.de_archivo && c.sello != sello_de_archivo(&e.ruta).unwrap_or(0) {
+                    bajar.push(k);
+                }
+            }
+        }
+        for k in bajar {
+            if let Some(c) = cargadas.remove(&k) {
+                win::descargar(&c.real, false);
+                if c.de_archivo {
+                    let _ = fs::remove_file(&c.real);
+                }
                 cambio = true;
             }
         }
-        for k in cargadas.iter().filter(|k| !quiero.contains(*k)).cloned().collect::<Vec<_>>() {
-            win::descargar(Path::new(&k), false);
-            cargadas.remove(&k);
-            cambio = true;
+        for e in entradas.iter().filter(|e| e.origen == Origen::Carpeta && e.activa) {
+            let k = fuentes::clave_ruta(&e.ruta);
+            if cargadas.contains_key(&k) {
+                continue;
+            }
+            let Some(real) = self.materializar(&e.ruta) else { continue };
+            let virtual_ = fuentes::partir_archivo(&e.ruta).is_some();
+            if win::cargar(&real, false) {
+                cargadas.insert(k, Cargada { real, sello: sello_de_archivo(&e.ruta).unwrap_or(0), de_archivo: virtual_ });
+                cambio = true;
+            } else if virtual_ {
+                let _ = fs::remove_file(&real);
+            }
         }
         if cambio {
             win::avisar_cambio();
@@ -106,8 +165,11 @@ impl Estado {
     }
     fn descargar_carpetas(&self) {
         let mut cargadas = self.cargadas.lock().unwrap();
-        for k in cargadas.drain() {
-            win::descargar(Path::new(&k), false);
+        for (_, c) in cargadas.drain() {
+            win::descargar(&c.real, false);
+            if c.de_archivo {
+                let _ = fs::remove_file(&c.real);
+            }
         }
         win::avisar_cambio();
     }
@@ -230,25 +292,37 @@ async fn desinstalar(app: AppHandle, familias: Vec<String>) -> Result<Salida, St
 async fn instalar(app: AppHandle, rutas: Vec<String>, para_todos: bool) -> Result<Salida, String> {
     fondo(move || {
         let estado = app.state::<Estado>();
-        // Los .zip se abren en una carpeta temporal y se instalan las fuentes de dentro.
-        let tmp = estado.ent.datos.join("zip-temporal");
-        let _ = fs::remove_dir_all(&tmp);
+        let mut temporales = Vec::new();
         let mut archivos = Vec::new();
         let mut errores = Vec::new();
-        for (i, ruta) in rutas.iter().map(PathBuf::from).enumerate() {
-            if ruta.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip")) {
-                match fuentes_del_zip(&ruta, &tmp.join(i.to_string())) {
-                    Ok(v) if v.is_empty() => errores.push(format!("{}: no trae ninguna fuente", nombre_de(&ruta))),
-                    Ok(v) => archivos.extend(v),
-                    Err(e) => errores.push(format!("{}: {e}", nombre_de(&ruta))),
-                }
-            } else {
+        let mut fuentes_restantes = fuentes::TOPE_ENTRADAS_ARCHIVO;
+        let mut bytes_restantes = TOPE_INSTALACION_ARCHIVO;
+        for ruta in rutas.iter().map(PathBuf::from) {
+            if !fuentes::es_archivo(&ruta) {
                 archivos.push(ruta);
+                continue;
+            }
+            let extraidas = (|| {
+                fs::create_dir_all(&estado.ent.datos).map_err(err)?;
+                let tmp = tempfile::Builder::new().prefix("archivos-temporal-")
+                    .tempdir_in(&estado.ent.datos).map_err(err)?;
+                let (rutas, bytes) = extraer_fuentes(&ruta, tmp.path(), fuentes_restantes, bytes_restantes)?;
+                Ok::<_, String>((tmp, rutas, bytes))
+            })();
+            match extraidas {
+                Ok((_, v, _)) if v.is_empty() => errores.push(format!("{}: no trae ninguna fuente", nombre_de(&ruta))),
+                Ok((tmp, v, bytes)) => {
+                    fuentes_restantes -= v.len();
+                    bytes_restantes -= bytes;
+                    archivos.extend(v);
+                    temporales.push(tmp);
+                }
+                Err(e) => errores.push(format!("{}: {e}", nombre_de(&ruta))),
             }
         }
         let mut r = instalar_archivos(&estado, &archivos, para_todos);
+        drop(temporales);
         r.errores.extend(errores);
-        let _ = fs::remove_dir_all(&tmp);
         let (familias, _) = estado.refrescar();
         Ok(Salida { familias, resultado: r })
     })
@@ -259,45 +333,30 @@ fn nombre_de(ruta: &Path) -> String {
     ruta.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
-/// Saca las fuentes de un .zip (también de sus subcarpetas) a `destino`, cada una
-/// en su carpeta para que no choquen los nombres. Con topes, por si el zip es
-/// una bomba: 64 MB por fuente, 1 GB en total y 2000 archivos.
-fn fuentes_del_zip(zip: &Path, destino: &Path) -> Result<Vec<PathBuf>, String> {
-    use std::io::Read;
-    const POR_FUENTE: u64 = 64 * 1024 * 1024;
-    const TOTAL: u64 = 1024 * 1024 * 1024;
-    let mut z = zip::ZipArchive::new(fs::File::open(zip).map_err(err)?).map_err(|_| "el .zip está dañado".to_string())?;
-    if z.len() > 20_000 {
-        return Err("el .zip tiene demasiados archivos".into());
-    }
+const TOPE_INSTALACION_ARCHIVO: u64 = 1024 * 1024 * 1024;
+
+/// Saca cada fuente a su propia carpeta para evitar que choquen los nombres.
+fn extraer_fuentes(archivo: &Path, destino: &Path, max_fuentes: usize, max_bytes: u64) -> Result<(Vec<PathBuf>, u64), String> {
+    use std::io::Write;
     let (mut fuera, mut total) = (Vec::new(), 0u64);
-    for i in 0..z.len() {
-        let mut e = z.by_index(i).map_err(err)?;
-        if !e.is_file() || e.encrypted() {
+    for entrada in fuentes::fuentes_del_archivo(archivo)? {
+        let nombre = entrada.rsplit(['/', '\\']).next().unwrap_or_default();
+        if nombre.contains(':') || !fuentes::es_fuente(Path::new(nombre)) {
             continue;
         }
-        // Solo el nombre del archivo: nada de rutas que salgan de la carpeta.
-        let Some(nombre) = Path::new(e.name()).file_name().map(|s| s.to_owned()) else { continue };
-        let nombre_txt = nombre.to_string_lossy();
-        if nombre_txt.starts_with("._") || !fuentes::es_fuente(Path::new(&nombre)) {
-            continue;
+        if fuera.len() >= max_fuentes {
+            return Err("el archivo comprimido tiene demasiados archivos".into());
         }
-        if fuera.len() >= 2000 || e.size() > POR_FUENTE || total + e.size() > TOTAL {
-            return Err("el .zip es demasiado grande".into());
-        }
-        let mut datos = Vec::with_capacity(e.size() as usize);
-        (&mut e).take(POR_FUENTE + 1).read_to_end(&mut datos).map_err(err)?;
-        if datos.len() as u64 > POR_FUENTE {
-            return Err("el .zip es demasiado grande".into());
-        }
+        let virtual_ = fuentes::ruta_de_archivo(archivo, &entrada);
+        let datos = fuentes::datos_fuente(&virtual_, max_bytes - total)?;
         total += datos.len() as u64;
         let carpeta = destino.join(fuera.len().to_string());
         fs::create_dir_all(&carpeta).map_err(err)?;
-        let ruta = carpeta.join(&nombre);
-        fs::write(&ruta, datos).map_err(err)?;
+        let ruta = carpeta.join(nombre);
+        fs::File::create_new(&ruta).and_then(|mut f| f.write_all(&datos)).map_err(err)?;
         fuera.push(ruta);
     }
-    Ok(fuera)
+    Ok((fuera, total))
 }
 
 fn instalar_archivos(estado: &Estado, rutas: &[PathBuf], para_todos: bool) -> cambios::Resultado {
@@ -404,7 +463,7 @@ fn respaldadas(estado: State<Estado>) -> usize {
 /// Caracteres reales de la fuente (tabla cmap), para el mapa del espécimen.
 #[tauri::command]
 async fn caracteres(ruta: String) -> Result<Vec<u32>, String> {
-    fondo(move || fuentes::leer::caracteres(Path::new(&ruta), 4000)).await
+    fondo(move || fuentes::caracteres_archivo(Path::new(&ruta), 4000)).await
 }
 
 /// Los bytes de una fuente, para pintarla desde memoria (`blob:`).
@@ -467,7 +526,7 @@ async fn importar_biblioteca(app: AppHandle) -> Result<Option<String>, String> {
 /// Lo que dice el archivo de sí mismo (autor, licencia…), para la ficha.
 #[tauri::command]
 async fn info_fuente(ruta: String) -> Result<fuentes::leer::Info, String> {
-    fondo(move || fuentes::leer::info(Path::new(&ruta))).await
+    fondo(move || fuentes::info_archivo(Path::new(&ruta))).await
 }
 
 // ---- carpetas vigiladas ----
@@ -484,7 +543,7 @@ fn vigilar(app: &AppHandle) {
     let (tx, rx) = mpsc::channel::<()>();
     let w = notify::recommended_watcher(move |ev: notify::Result<notify::Event>| {
         if let Ok(ev) = ev {
-            if ev.paths.iter().any(|p| fuentes::es_fuente(p) || p.extension().is_none()) {
+            if ev.paths.iter().any(|p| fuentes::es_fuente(p) || fuentes::es_archivo(p) || p.extension().is_none()) {
                 let _ = tx.send(());
             }
         }
@@ -632,22 +691,22 @@ fn abrir_web(cual: String) -> Result<(), String> {
     win::abrir_url(url)
 }
 
-/// Abre el Explorador con el archivo de una fuente seleccionado. Solo acepta
-/// archivos de fuente que existan: la interfaz no puede abrir otra cosa.
+/// Selecciona la fuente o el archivo comprimido que la contiene en el Explorador.
 #[tauri::command]
 fn mostrar_en_explorador(ruta: String) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
     let p = PathBuf::from(&ruta);
-    let es_fuente = p
-        .extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "ttf" | "otf" | "ttc" | "otc"));
-    if !es_fuente || !p.is_file() || ruta.contains('"') {
+    let real = match fuentes::partir_archivo(&p) {
+        Some((archivo, entrada)) if fuentes::es_archivo(&archivo) && fuentes::es_fuente(Path::new(&entrada)) => archivo,
+        None if fuentes::es_fuente(&p) => p,
+        _ => return Err(format!("no es un archivo de fuente: {ruta}")),
+    };
+    if !real.is_file() || ruta.contains('"') {
         return Err(format!("no es un archivo de fuente: {ruta}"));
     }
     // raw_arg: explorer interpreta él mismo «/select,"ruta"», con comillas por los espacios.
     std::process::Command::new("explorer")
-        .raw_arg(format!("/select,\"{ruta}\""))
+        .raw_arg(format!("/select,\"{}\"", real.to_string_lossy()))
         .spawn()
         .map(|_| ())
         .map_err(err)
@@ -772,6 +831,9 @@ pub fn run() {
         .setup(|app| {
             let handle = app.handle().clone();
             let datos = app.path().app_data_dir()?;
+            // Copias temporales de fuentes comprimidas de la sesión anterior: ya no
+            // hay nadie que las tenga cargadas.
+            let _ = fs::remove_dir_all(datos.join("zip-cargadas"));
             // Con Windows (--oculta) se queda en la bandeja; tras actualizarse, no.
             let oculta = inicio::arrancar_oculta(&datos);
             // Primera vez con esta versión (recién instalada o actualizada): que el
@@ -854,15 +916,24 @@ pub fn run() {
     app.run(|app, ev| {
         // Al cerrar: las de carpetas vigiladas solo estaban mientras la app estuviera abierta.
         if let RunEvent::Exit = ev {
-            app.state::<Estado>().descargar_carpetas();
+            let estado = app.state::<Estado>();
+            estado.descargar_carpetas();
+            let _ = fs::remove_dir_all(estado.ent.datos.join("zip-cargadas"));
         }
     });
 }
 
 #[cfg(test)]
-mod pruebas_zip {
+mod pruebas_archivos {
     use super::*;
     use std::io::Write;
+
+    const ARCHIVOS_DE_PRUEBA: [&str; 2] = ["pack.7z", "pack.rar"];
+    const ENTRADA_DE_PRUEBA: &str = "Familia/Gochi.ttf";
+
+    fn fixtures() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")
+    }
 
     #[test]
     fn saca_solo_fuentes_y_sin_salirse_de_la_carpeta() {
@@ -880,12 +951,178 @@ mod pruebas_zip {
         z.finish().unwrap();
 
         let destino = tmp.path().join("sale");
-        let v = fuentes_del_zip(&zip_ruta, &destino).unwrap();
+        let (v, total) = extraer_fuentes(&zip_ruta, &destino, fuentes::TOPE_ENTRADAS_ARCHIVO, TOPE_INSTALACION_ARCHIVO).unwrap();
         let nombres: Vec<String> = v.iter().map(|p| nombre_de(p)).collect();
         assert_eq!(nombres, ["GochiHand-Regular.ttf", "fuera.ttf"]);
         assert!(v.iter().all(|p| p.starts_with(&destino)), "{v:?}");
         assert!(!tmp.path().join("fuera.ttf").exists());
         assert!(fuentes::leer::caras(&v[0]).is_ok());
+        assert_eq!(total, 2 * fuente.len() as u64);
+    }
+
+    fn zip_de_prueba(tmp: &Path, fuente: &[u8]) -> PathBuf {
+        let zip_ruta = tmp.join("pack.zip");
+        let mut z = zip::ZipWriter::new(fs::File::create(&zip_ruta).unwrap());
+        let op = zip::write::SimpleFileOptions::default();
+        z.start_file("Familia/Gochi.ttf", op).unwrap();
+        z.write_all(fuente).unwrap();
+        z.start_file("LEEME.txt", op).unwrap();
+        z.write_all(b"hola").unwrap();
+        z.finish().unwrap();
+        zip_ruta
+    }
+
+    #[test]
+    fn lee_una_fuente_dentro_de_un_zip() {
+        let tmp = tempfile::tempdir().unwrap();
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/GochiHand-Regular.ttf");
+        let fuente = fs::read(&fixture).unwrap();
+        let zip_ruta = zip_de_prueba(tmp.path(), &fuente);
+
+        let nombres = fuentes::fuentes_del_archivo(&zip_ruta).unwrap();
+        assert_eq!(nombres, ["Familia/Gochi.ttf"]);
+        let v = fuentes::ruta_de_archivo(&zip_ruta, &nombres[0]);
+        assert_eq!(fuentes::partir_archivo(&v).unwrap(), (zip_ruta.clone(), "Familia/Gochi.ttf".to_string()));
+        assert_eq!(fuentes::datos_fuente(&v, fuentes::TOPE_ENTRADA_ARCHIVO).unwrap(), fuente);
+
+        let de_archivo = fuentes::caras_archivo(&v).unwrap();
+        let del_archivo = fuentes::leer::caras(&fixture).unwrap();
+        assert_eq!(de_archivo.len(), del_archivo.len());
+        assert_eq!(de_archivo[0].familia, del_archivo[0].familia);
+        assert_eq!(de_archivo[0].estilo, del_archivo[0].estilo);
+        assert_eq!(de_archivo[0].muestra, del_archivo[0].muestra);
+
+        assert_eq!(fuentes::caracteres_archivo(&v, 4000).unwrap(), fuentes::caracteres_archivo(&fixture, 4000).unwrap());
+        let (i_zip, i_arch) = (fuentes::info_archivo(&v).unwrap(), fuentes::info_archivo(&fixture).unwrap());
+        assert_eq!(i_zip.copyright, i_arch.copyright);
+        assert_eq!(i_zip.version, i_arch.version);
+    }
+
+    #[test]
+    fn las_carpetas_vigiladas_listan_las_fuentes_de_sus_zip() {
+        let tmp = tempfile::tempdir().unwrap();
+        let fuente = fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/GochiHand-Regular.ttf")).unwrap();
+        let vigilada = tmp.path().join("vigilada");
+        fs::create_dir_all(&vigilada).unwrap();
+        zip_de_prueba(&vigilada, &fuente);
+        let ent = entorno_de_prueba(tmp.path());
+        let entradas = fuentes::entradas(&ent, &[vigilada]);
+        assert_eq!(entradas.len(), 1);
+        let (zip, entrada) = fuentes::partir_archivo(&entradas[0].ruta).unwrap();
+        assert_eq!(entrada, "Familia/Gochi.ttf");
+        assert_eq!(zip.file_name().unwrap(), "pack.zip");
+        assert_eq!(entradas[0].origen, Origen::Carpeta);
+
+        let mut cache = Cache::default();
+        assert_eq!(cache.actualizar(&entradas), 1);
+        assert_eq!(cache.actualizar(&entradas), 0);
+        let ruta = &entradas[0].ruta;
+        assert!(cache.caras(ruta).is_some());
+        let sello = sello_de_archivo(ruta).unwrap();
+        zip_de_prueba(zip.parent().unwrap(), b"datos invalidos");
+        let fecha = std::time::UNIX_EPOCH + Duration::from_nanos(sello + 100_000_000);
+        fs::File::options().write(true).open(zip).unwrap().set_modified(fecha).unwrap();
+        assert_ne!(sello_de_archivo(ruta), Some(sello));
+        assert_eq!(cache.actualizar(&entradas), 1);
+        assert!(cache.caras(ruta).is_none());
+    }
+
+    #[test]
+    fn las_fuentes_de_7z_y_rar_coinciden_con_la_fuente_suelta() {
+        let suelta = fixtures().join("GochiHand-Regular.ttf");
+        let bytes = fs::read(&suelta).unwrap();
+        let caras = fuentes::caras_archivo(&suelta).unwrap();
+        let info = serde_json::to_value(fuentes::info_archivo(&suelta).unwrap()).unwrap();
+        let caracteres = fuentes::caracteres_archivo(&suelta, 4000).unwrap();
+        for nombre in ARCHIVOS_DE_PRUEBA {
+            let archivo = fixtures().join(nombre);
+            assert_eq!(fuentes::fuentes_del_archivo(&archivo).unwrap(), [ENTRADA_DE_PRUEBA], "{nombre}");
+            let virtual_ = fuentes::ruta_de_archivo(&archivo, ENTRADA_DE_PRUEBA);
+            assert_eq!(fuentes::datos_fuente(&virtual_, bytes.len() as u64).unwrap(), bytes, "{nombre}");
+            assert!(fuentes::datos_fuente(&virtual_, bytes.len() as u64 - 1).unwrap_err().contains("demasiado grande"), "{nombre}");
+            assert_eq!(fuentes::caras_archivo(&virtual_).unwrap(), caras, "{nombre}");
+            assert_eq!(serde_json::to_value(fuentes::info_archivo(&virtual_).unwrap()).unwrap(), info, "{nombre}");
+            assert_eq!(fuentes::caracteres_archivo(&virtual_, 4000).unwrap(), caracteres, "{nombre}");
+        }
+    }
+
+    #[test]
+    fn las_carpetas_vigiladas_listan_las_fuentes_de_7z_y_rar() {
+        let tmp = tempfile::tempdir().unwrap();
+        let vigilada = tmp.path().join("tipografía-字体");
+        fs::create_dir(&vigilada).unwrap();
+        let archivos = ARCHIVOS_DE_PRUEBA.map(|nombre| {
+            let ruta = vigilada.join(nombre);
+            fs::copy(fixtures().join(nombre), &ruta).unwrap();
+            ruta
+        });
+        let entradas = fuentes::entradas(&entorno_de_prueba(tmp.path()), &[vigilada]);
+        assert_eq!(entradas.len(), archivos.len());
+        for archivo in archivos {
+            let ruta = fuentes::ruta_de_archivo(&archivo, ENTRADA_DE_PRUEBA);
+            assert!(entradas.iter().any(|e| e.ruta == ruta && e.origen == Origen::Carpeta && e.activa), "{ruta:?}");
+        }
+    }
+
+    #[test]
+    fn extraer_7z_y_rar_respeta_el_nombre_y_los_topes_de_instalacion() {
+        let tmp = tempfile::tempdir().unwrap();
+        let fuente = fs::read(fixtures().join("GochiHand-Regular.ttf")).unwrap();
+        for nombre in ARCHIVOS_DE_PRUEBA {
+            let archivo = fixtures().join(nombre);
+            let destino = tmp.path().join(nombre);
+            let bytes = fuente.len() as u64;
+            assert!(extraer_fuentes(&archivo, &destino, 0, bytes).unwrap_err().contains("demasiados archivos"));
+            assert!(extraer_fuentes(&archivo, &destino, 1, bytes - 1).unwrap_err().contains("demasiado grande"));
+            assert!(!destino.exists());
+            let (rutas, escritas) = extraer_fuentes(&archivo, &destino, 1, bytes).unwrap();
+            assert_eq!(rutas, [destino.join("0").join("Gochi.ttf")]);
+            assert_eq!(fs::read(&rutas[0]).unwrap(), fuente);
+            assert_eq!(escritas, bytes);
+        }
+    }
+
+    fn entorno_de_prueba(tmp: &Path) -> Entorno {
+        Entorno {
+            fuentes_sistema: tmp.join("sis"),
+            fuentes_usuario: tmp.join("usu"),
+            clave_sistema: r"Software\TunaFontsPrueba\NoExiste".into(),
+            clave_usuario: r"Software\TunaFontsPrueba\NoExiste".into(),
+            datos: tmp.join("datos"),
+            tocar_windows: false,
+            de_windows: |_| false,
+            de_programas: HashSet::new(),
+        }
+    }
+
+    fn estado_de_prueba(tmp: &Path, carpetas: Vec<PathBuf>) -> Estado {
+        Estado {
+            ent: entorno_de_prueba(tmp),
+            cache: Mutex::default(),
+            carpetas: Mutex::new(carpetas),
+            cargadas: Mutex::default(),
+            apagadas: Mutex::default(),
+            carpetas_apagadas: Default::default(),
+            vigilante: Mutex::default(),
+        }
+    }
+
+    #[test]
+    fn al_cargar_una_fuente_de_archivo_se_descomprime_a_una_copia_temporal() {
+        let tmp = tempfile::tempdir().unwrap();
+        let fixture = fixtures().join("GochiHand-Regular.ttf");
+        let fuente = fs::read(&fixture).unwrap();
+        let zip_ruta = zip_de_prueba(tmp.path(), &fuente);
+        let estado = estado_de_prueba(tmp.path(), Vec::new());
+        let comprimidos = std::iter::once(zip_ruta).chain(ARCHIVOS_DE_PRUEBA.map(|nombre| fixtures().join(nombre)));
+        for archivo in comprimidos {
+            let v = fuentes::ruta_de_archivo(&archivo, ENTRADA_DE_PRUEBA);
+            let real = estado.materializar(&v).unwrap();
+            assert_eq!(fs::read(&real).unwrap(), fuente);
+            assert_eq!(real.extension().unwrap(), "ttf");
+            assert!(real.starts_with(tmp.path().join("datos").join("zip-cargadas")));
+        }
+        // Una fuente normal no se copia: se carga donde está.
+        assert_eq!(estado.materializar(&fixture).unwrap(), fixture);
     }
 }
-
