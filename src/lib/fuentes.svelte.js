@@ -23,10 +23,59 @@ async function llamar(cmd, args) {
 
 // Cada cara se pinta con un @font-face propio: primero local("nombre completo")
 // (la fuente instalada, sin cargar nada) y, si Windows no la tiene (desactivada,
-// de carpeta, recién instalada), su archivo. Así sale siempre la cara exacta,
-// cosa que pedirla por familia no garantiza.
+// de carpeta, recién instalada), sus bytes leídos por Rust. Así sale siempre la
+// cara exacta, cosa que pedirla por familia no garantiza.
+//
+// Los bytes van en un `blob:` y no en una `url(asset:…)` a propósito: si el
+// webview abre el archivo, lo deja ocupado y después ni la papelera lo acepta
+// (da 124, «ruta no válida») ni se puede renombrar. Leyéndolo en Rust y
+// cerrando el archivo en el acto, nadie más lo tiene abierto.
 const caras = new Map();
 let convertir = null;
+
+/** Sube cuando llega una cara nueva de Rust, para que las filas se repinten. */
+export const carasEstado = $state({ version: 0 });
+
+const blobDe = new Map(); // ruta en minúsculas -> blob: | null (no se pudo)
+const pedidas = new Set();
+const reintentos = new Set();
+const TOPE = 32 * 1024 * 1024;
+
+function pedirBytes(ruta) {
+  const k = ruta.toLowerCase();
+  if (!enTauri || blobDe.has(k) || pedidas.has(k)) return;
+  pedidas.add(k);
+  let reintentando = false;
+  llamar("fuente_bytes", { ruta })
+    .then((datos) => {
+      const buf = datos instanceof ArrayBuffer || ArrayBuffer.isView(datos) ? datos : new Uint8Array(datos ?? []);
+      if (!buf.byteLength || buf.byteLength > TOPE) {
+        blobDe.set(k, null);
+        carasEstado.version++;
+        return;
+      }
+      blobDe.set(k, URL.createObjectURL(new Blob([buf])));
+      carasEstado.version++;
+    })
+    .catch(() => {
+      // Un fallo suelto del IPC no debe llevarnos al `asset:` —eso vuelve a
+      // dejar el archivo ocupado y la papelera lo rechaza—: se reintenta una vez.
+      if (!reintentos.has(k)) {
+        reintentos.add(k);
+        reintentando = true;
+        setTimeout(() => {
+          pedidas.delete(k);
+          pedirBytes(ruta);
+        }, 350);
+        return;
+      }
+      blobDe.set(k, null);
+      carasEstado.version++;
+    })
+    .finally(() => {
+      if (!reintentando) pedidas.delete(k);
+    });
+}
 
 let _hoja = null;
 function hoja() {
@@ -39,23 +88,54 @@ function hoja() {
 }
 
 const css = (n) => `"${String(n).replace(/["\\]/g, "")}"`;
+const puestas = new Set();
 
 function cara(e, local) {
-  const k = e.archivo + "|" + e.completo + "|" + local;
-  if (caras.has(k)) return caras.get(k);
-  const id = "tf" + caras.size;
-  caras.set(k, id);
+  const peso = e.peso || 400;
+  const estilo = e.cursiva ? "italic" : "normal";
+  const k = `${e.archivo}|${e.completo}|${peso}|${estilo}|${local}`;
+  let id = caras.get(k);
+  if (id === undefined) {
+    id = "tf" + caras.size;
+    caras.set(k, id);
+  }
+  if (puestas.has(id)) return id;
   const src = [];
   if (local && e.completo) src.push(`local(${css(e.completo)})`);
-  if (convertir) src.push(`url("${convertir(e.archivo)}")`);
-  if (src.length) hoja().insertRule(`@font-face{font-family:"${id}";src:${src.join(",")};font-display:block;}`, hoja().cssRules.length);  return id;
+  if (local) {
+    // Instalada: `local()` acierta; el archivo queda como red de seguridad.
+    if (convertir) src.push(`url("${convertir(e.archivo)}")`);
+  } else {
+    const bytes = blobDe.get(e.archivo.toLowerCase());
+    if (bytes) src.push(`url("${bytes}")`);
+    else if (bytes === null) {
+      // Ya se intentó y no se pudo: al archivo, como antes.
+      if (convertir) src.push(`url("${convertir(e.archivo)}")`);
+    } else {
+      // Todavía no han llegado: se piden y, cuando lleguen, esto se repinta.
+      pedirBytes(e.archivo);
+    }
+  }
+  if (!src.length) return id; // sin fuente todavía: cae a la familia de reserva
+  // Sin `font-weight` ni `font-style`, el navegador da la cara por 400 normal y, cuando
+  // el elemento pide 600-900, sintetiza la negrita encima del contorno Regular. En una
+  // familia de muchos pesos (Tusker Grotesk, 30 caras) eso pinta el mismo dibujo 30 veces:
+  // las que van de Semibold a Super nunca se llegan a ver. Declarar el peso real hace que
+  // la petición case con la cara en vez de falsearla.
+  hoja().insertRule(
+    `@font-face{font-family:"${id}";src:${src.join(",")};font-weight:${peso};font-style:${estilo};font-display:block;}`,
+    hoja().cssRules.length
+  );
+  puestas.add(id);
+  return id;
 }
 
 /** font-family (y peso/estilo) para pintar la vista previa de una familia. */
 export function estiloDe(f, estilo = null) {
+  void carasEstado.version; // dependencia: al llegar una cara, las filas se repintan
   const e = estilo ?? f.estilos[0];
   if (!e) return { familia: `${css(f.nombre)}, var(--sans)`, peso: 400, cursiva: false };
-  // Las de carpetas y las desactivadas no están en Windows: directamente el archivo.
+  // Las de carpetas y las desactivadas no están en Windows: sus bytes.
   const local = f.activa && f.origen !== "car";
   return { familia: `${css(cara(e, local))}, ${css(e.familia_win)}, var(--sans)`, peso: e.peso, cursiva: e.cursiva };
 }

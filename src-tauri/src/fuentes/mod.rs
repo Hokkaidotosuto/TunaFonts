@@ -35,6 +35,15 @@ pub fn es_fuente(ruta: &Path) -> bool {
         .is_some_and(|e| EXTENSIONES.contains(&e.to_ascii_lowercase().as_str()))
 }
 
+/// Los bytes de una fuente en disco, con tope de tamaño para leerla desde memoria.
+pub fn datos_fuente(ruta: &Path, tope: u64) -> Result<Vec<u8>, String> {
+    let tam = fs::metadata(ruta).map_err(|e| e.to_string())?.len();
+    if tam > tope {
+        return Err(format!("demasiado grande para leerla desde memoria ({tam} B)"));
+    }
+    fs::read(ruta).map_err(|e| e.to_string())
+}
+
 /// Dónde vive cada cosa. En los tests apunta a carpetas temporales y a una
 /// clave de registro de prueba, y no carga nada en Windows.
 #[derive(Clone, Debug)]

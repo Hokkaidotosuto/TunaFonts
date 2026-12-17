@@ -407,6 +407,25 @@ async fn caracteres(ruta: String) -> Result<Vec<u32>, String> {
     fondo(move || fuentes::leer::caracteres(Path::new(&ruta), 4000)).await
 }
 
+/// Los bytes de una fuente, para pintarla desde memoria (`blob:`).
+///
+/// Si el webview abre el archivo directamente (`url(asset:…)`) lo deja ocupado:
+/// entonces la papelera lo rechaza con 124 y hasta renombrarlo falla. Leyéndolo
+/// aquí y cerrando el archivo enseguida, nadie más lo tiene abierto.
+#[tauri::command]
+async fn fuente_bytes(ruta: String) -> Result<tauri::ipc::Response, String> {
+    fondo(move || {
+        let p = PathBuf::from(&ruta);
+        if !fuentes::es_fuente(&p) {
+            return Err(format!("no es una fuente: {ruta}"));
+        }
+        // Un .ttc de CJK ronda los 20 MB; más que esto no se pinta desde memoria.
+        let datos = fuentes::datos_fuente(&p, 32 * 1024 * 1024)?;
+        Ok(tauri::ipc::Response::new(datos))
+    })
+    .await
+}
+
 /// Abre una web que trae la propia fuente (diseñador, licencia). Solo http(s).
 #[tauri::command]
 fn abrir_enlace_fuente(url: String) -> Result<(), String> {
@@ -734,6 +753,7 @@ pub fn run() {
             restaurar_sistema,
             respaldadas,
             caracteres,
+            fuente_bytes,
             carpetas,
             anadir_carpeta,
             quitar_carpeta,
