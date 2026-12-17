@@ -5,6 +5,7 @@ pub mod cache;
 pub mod cambios;
 pub mod categoria;
 pub mod leer;
+mod libarchive;
 pub mod registro;
 pub mod sistema;
 
@@ -12,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashSet},
     fs,
+    io::Read,
     path::{Path, PathBuf},
 };
 
@@ -35,13 +37,140 @@ pub fn es_fuente(ruta: &Path) -> bool {
         .is_some_and(|e| EXTENSIONES.contains(&e.to_ascii_lowercase().as_str()))
 }
 
-/// Los bytes de una fuente en disco, con tope de tamaño para leerla desde memoria.
-pub fn datos_fuente(ruta: &Path, tope: u64) -> Result<Vec<u8>, String> {
-    let tam = fs::metadata(ruta).map_err(|e| e.to_string())?.len();
-    if tam > tope {
-        return Err(format!("demasiado grande para leerla desde memoria ({tam} B)"));
+/// Separador entre el archivo comprimido y su entrada: `C:\pack.zip::Familia/Alpha.ttf`.
+/// En Windows un nombre de archivo no puede llevar `:`, así que no choca con
+/// ninguna ruta real.
+pub const SEP_ARCHIVO: &str = "::";
+
+pub fn es_archivo(ruta: &Path) -> bool {
+    ruta.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+        ["zip", "7z", "rar"].iter().any(|formato| e.eq_ignore_ascii_case(formato))
+    })
+}
+
+/// Si la ruta es virtual, devuelve el archivo comprimido y la entrada.
+pub fn partir_archivo(ruta: &Path) -> Option<(PathBuf, String)> {
+    let s = ruta.to_string_lossy();
+    let (archivo, entrada) = s.split_once(SEP_ARCHIVO)?;
+    if archivo.is_empty() || entrada.is_empty() {
+        return None;
     }
-    fs::read(ruta).map_err(|e| e.to_string())
+    Some((PathBuf::from(archivo), entrada.to_string()))
+}
+
+pub fn ruta_de_archivo(archivo: &Path, entrada: &str) -> PathBuf {
+    PathBuf::from(format!("{}{SEP_ARCHIVO}{entrada}", archivo.to_string_lossy()))
+}
+
+/// Lo máximo que se descomprime de una fuente de un archivo comprimido.
+pub const TOPE_ENTRADA_ARCHIVO: u64 = 64 * 1024 * 1024;
+pub(crate) const TOPE_ENTRADAS_ARCHIVO: usize = 2000;
+const TOPE_TOTAL_ARCHIVO: u64 = 2 * 1024 * 1024 * 1024;
+
+fn nombre_fuente_en_archivo(nombre: &str) -> bool {
+    let mut partes = nombre.split(['/', '\\']).filter(|parte| !matches!(*parte, "" | "."));
+    let Some(primera) = partes.next() else { return false };
+    let base = partes.last().unwrap_or(primera);
+    primera != "__MACOSX" && !base.starts_with("._") && es_fuente(Path::new(base))
+}
+
+fn abrir_zip(archivo: &Path) -> Result<zip::ZipArchive<fs::File>, String> {
+    let archivo = fs::File::open(archivo).map_err(|e| e.to_string())?;
+    zip::ZipArchive::new(archivo).map_err(|_| "el archivo comprimido está dañado".into())
+}
+
+fn es_zip(archivo: &Path) -> bool {
+    archivo.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip"))
+}
+
+/// Los nombres de las fuentes que trae un archivo comprimido.
+pub fn fuentes_del_archivo(archivo: &Path) -> Result<Vec<String>, String> {
+    if !es_zip(archivo) {
+        return libarchive::listar(archivo);
+    }
+    let mut z = abrir_zip(archivo)?;
+    if z.len() > 20_000 {
+        return Err("el archivo comprimido tiene demasiados archivos".into());
+    }
+    let (mut v, mut total): (Vec<String>, u64) = (Vec::new(), 0);
+    for i in 0..z.len() {
+        let Ok(e) = z.by_index(i) else { continue };
+        if !e.is_file() || e.encrypted() {
+            continue;
+        }
+        let nombre = e.name();
+        if !nombre_fuente_en_archivo(nombre) || e.size() > TOPE_ENTRADA_ARCHIVO {
+            continue;
+        }
+        if v.len() >= TOPE_ENTRADAS_ARCHIVO {
+            return Err("el archivo comprimido tiene demasiados archivos".into());
+        }
+        total += e.size();
+        if total > TOPE_TOTAL_ARCHIVO {
+            return Err("el archivo comprimido es demasiado grande".into());
+        }
+        v.push(nombre.to_string());
+    }
+    Ok(v)
+}
+
+/// Los bytes de una fuente. Si es una entrada comprimida, la descomprime en memoria
+/// (con tope); si no, lee el archivo.
+pub fn datos_fuente(ruta: &Path, tope: u64) -> Result<Vec<u8>, String> {
+    if let Some((archivo, entrada)) = partir_archivo(ruta) {
+        let tope = tope.min(TOPE_ENTRADA_ARCHIVO);
+        if !es_zip(&archivo) {
+            return libarchive::leer(&archivo, &entrada, tope);
+        }
+        let mut z = abrir_zip(&archivo)?;
+        let mut e = z.by_name(&entrada).map_err(|error| match error {
+            zip::result::ZipError::FileNotFound => format!("no está en el archivo comprimido: {entrada}"),
+            _ => format!("el archivo comprimido está dañado: {error}"),
+        })?;
+        if e.size() > tope {
+            return Err("el archivo comprimido es demasiado grande".into());
+        }
+        let mut v = Vec::new();
+        (&mut e).take(tope + 1).read_to_end(&mut v).map_err(|error| format!("el archivo comprimido está dañado: {error}"))?;
+        if v.len() as u64 > tope {
+            return Err("el archivo comprimido es demasiado grande".into());
+        }
+        Ok(v)
+    } else {
+        let tam = fs::metadata(ruta).map_err(|e| e.to_string())?.len();
+        if tam > tope {
+            return Err(format!("demasiado grande para leerla desde memoria ({tam} B)"));
+        }
+        fs::read(ruta).map_err(|e| e.to_string())
+    }
+}
+
+/// Las caras de una fuente, esté suelta o comprimida.
+pub fn caras_archivo(ruta: &Path) -> Result<Vec<Cara>, String> {
+    if partir_archivo(ruta).is_some() {
+        let datos = datos_fuente(ruta, TOPE_ENTRADA_ARCHIVO)?;
+        leer::caras_bytes(&datos, ruta)
+    } else {
+        leer::caras(ruta)
+    }
+}
+
+pub fn info_archivo(ruta: &Path) -> Result<leer::Info, String> {
+    if partir_archivo(ruta).is_some() {
+        let datos = datos_fuente(ruta, TOPE_ENTRADA_ARCHIVO)?;
+        leer::info_bytes(&datos)
+    } else {
+        leer::info(ruta)
+    }
+}
+
+pub fn caracteres_archivo(ruta: &Path, tope: usize) -> Result<Vec<u32>, String> {
+    if partir_archivo(ruta).is_some() {
+        let datos = datos_fuente(ruta, TOPE_ENTRADA_ARCHIVO)?;
+        leer::caracteres_bytes(&datos, tope)
+    } else {
+        leer::caracteres(ruta, tope)
+    }
 }
 
 /// Dónde vive cada cosa. En los tests apunta a carpetas temporales y a una
@@ -276,6 +405,14 @@ pub fn entradas(ent: &Entorno, vigiladas: &[PathBuf]) -> Vec<Entrada> {
 
     for c in vigiladas {
         for ruta in listar(c, true) {
+            if es_archivo(&ruta) {
+                let Ok(fuentes) = fuentes_del_archivo(&ruta) else { continue };
+                for entrada in fuentes {
+                    let v = ruta_de_archivo(&ruta, &entrada);
+                    meter(Entrada { ruta: v, origen: Origen::Carpeta, activa: true, valor: None }, &mut fuera);
+                }
+                continue;
+            }
             meter(Entrada { ruta, origen: Origen::Carpeta, activa: true, valor: None }, &mut fuera);
         }
     }
@@ -291,7 +428,7 @@ pub fn listar(carpeta: &Path, recursivo: bool) -> Vec<PathBuf> {
             let p = e.path();
             match e.file_type() {
                 Ok(t) if t.is_dir() && recursivo => pendientes.push(p),
-                Ok(t) if t.is_file() && es_fuente(&p) => fuera.push(p),
+                Ok(t) if t.is_file() && (es_fuente(&p) || (recursivo && es_archivo(&p))) => fuera.push(p),
                 _ => {}
             }
         }
