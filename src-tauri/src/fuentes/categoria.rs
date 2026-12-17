@@ -31,6 +31,10 @@ const IDIOMAS: &[&str] = &[
     "gungsuh", "malgun", "meiryo", "simsun", "simhei", "nsimsun", "mingliu", "pmingliu", "kaiti", "fangsong",
     "dengxian", "yahei", "jhenghei", "nirmala", "ebrima", "gadugi", "leelawadee", "javanese", "mongolian",
     "yi baiti", "himalaya", "estrangelo", "mangal", "kokila", "aparajita", "utsaah", "vani", "vijaya",
+    // Source Han puede venir sin región. En Noto, SC y TC van con el nombre
+    // de la familia porque también pueden indicar Small Caps o Tall Caps.
+    "source han", "sourcehan", "思源", "chinese", "noto sans cjk", "noto serif cjk",
+    "noto sans sc", "noto serif sc", "noto sans tc", "noto serif tc",
 ];
 
 /// Bits de ulCodePageRange1 de alfabetos latinos, griego y cirílico.
@@ -46,7 +50,7 @@ pub fn clasificar(d: &Datos) -> &'static str {
     // Otros idiomas: el nombre lo dice, o no cubre ningún alfabeto latino y sí otros.
     let sin_latino = d.codepages.is_some_and(|c| c & CP_LATINO == 0 && c & CP_OTROS != 0);
     let unicode_latino = d.unicode[0] & 0b11 != 0;
-    if tiene(&n, IDIOMAS) || tiene_palabra(&n, &["jp", "kr", "sc", "tc", "hk", "cjk", "yu"]) || n.starts_with("ms gothic") || n.starts_with("ms mincho") || (sin_latino && !unicode_latino) {
+    if tiene(&n, IDIOMAS) || tiene_palabra(&n, &["jp", "kr", "hk", "cn", "cjk", "yu"]) || n.starts_with("ms gothic") || n.starts_with("ms mincho") || (sin_latino && !unicode_latino) {
         return "otros";
     }
 
@@ -287,6 +291,39 @@ mod tests {
         // Sin nombre que lo delate: solo cubre japonés.
         let x = Datos { familia: "Algo".into(), codepages: Some(1 << 17), ..Default::default() };
         assert_eq!(clasificar(&x), "otros");
+    }
+
+    #[test]
+    fn la_region_no_cambia_la_categoria_cjk() {
+        for familia in ["Source Han Serif", "Source Han Sans"] {
+            for sufijo in ["", " SC", " TC", " JP", " KR", " K", " CN", " HC", " VF", " SC VF", " TC VF"] {
+                let nombre = format!("{familia}{sufijo}");
+                assert_eq!(clasificar(&d(&nombre)), "otros", "{nombre}");
+            }
+        }
+        for nombre in [
+            "SourceHanSans",
+            "思源宋體 VF",
+            "思源黑體 VF",
+            "Noto Sans SC",
+            "Noto Sans TC",
+            "Noto Sans JP",
+            "Noto Sans S Chinese",
+            "Noto Serif SC",
+            "Noto Serif TC",
+            "Noto Serif JP",
+            "Noto Serif CJK HK",
+            "Sans CN",
+        ] {
+            assert_eq!(clasificar(&d(nombre)), "otros", "{nombre}");
+        }
+    }
+
+    #[test]
+    fn sc_y_tc_solos_no_indican_cjk() {
+        for nombre in ["Amatic SC", "Bowlby One SC", "Serif TC"] {
+            assert_ne!(clasificar(&d(nombre)), "otros", "{nombre}");
+        }
     }
 
     #[test]
