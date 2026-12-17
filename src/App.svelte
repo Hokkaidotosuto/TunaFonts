@@ -127,6 +127,27 @@
   const favs = $derived(new Set(biblioteca.favoritas));
 
   // ---- listas ----
+  const contextoLista = $derived(JSON.stringify([
+    seccion, cat, subcat, rasgo, q, filtro, orden, ajustes.vista,
+    ajustes.verBloqueadas, ajustes.desbloqueadas,
+  ]));
+
+  // La lista lee la posición al montarse; guardar el scroll no requiere reactividad.
+  let posicionLista = null;
+
+  function guardarPosicionLista(posicion) {
+    posicionLista = { contexto: contextoLista, posicion };
+  }
+
+  function leerPosicionLista(contexto) {
+    return posicionLista?.contexto === contexto ? posicionLista.posicion : null;
+  }
+
+  $effect(() => {
+    const contexto = contextoLista;
+    if (posicionLista && posicionLista.contexto !== contexto) posicionLista = null;
+  });
+
   const base = $derived.by(() => {
     const l = fuentes.lista;
     if (seccion === "favoritas") return l.filter((f) => favs.has(f.nombre));
@@ -813,7 +834,18 @@
       />
     {:else if enDescubrir}
       {#if descubrir.lista.length && listaGoogle.length}
-        <ListaVirtual items={listaGoogle} alto={Math.ceil(37 + tamano * 1.58)} clave={(g) => g.nombre} fila={filaGoogle} alVer={alVerGoogle} padBottom={60} />
+        {#key contextoLista}
+          <ListaVirtual
+            items={listaGoogle}
+            alto={Math.ceil(37 + tamano * 1.58)}
+            clave={(g) => g.nombre}
+            fila={filaGoogle}
+            alVer={alVerGoogle}
+            padBottom={60}
+            posicion={leerPosicionLista(contextoLista)}
+            alPosicion={guardarPosicionLista}
+          />
+        {/key}
       {:else if descubrir.lista.length}
         <Vacio titulo={t("vacio.nada", { q: q.trim() })} texto={t("vacio.nadaGoogle")} boton={t("vacio.borrar")} onboton={() => (q = "")} />
       {:else if descubrir.error}
@@ -843,12 +875,33 @@
         <Vacio icono={coleccion ? Layers : carpeta ? FolderOpen : Type} titulo={t("vacio.lista")} texto={coleccion ? t("vacio.colTexto") : carpeta ? t("vacio.carTexto") : ""} />
       {/if}
     {:else if ajustes.vista === "cuadricula"}
-      {#key seccion + cat}
-        <ListaVirtual items={listaVista} alto={146} minAncho={176} gap={10} padX={24} padTop={4} clave={(f) => (f.google ? "g:" : "") + f.nombre} fila={tarjetaFav} alVer={alVerFav} />
+      {#key contextoLista}
+        <ListaVirtual
+          items={listaVista}
+          alto={146}
+          minAncho={176}
+          gap={10}
+          padX={24}
+          padTop={4}
+          clave={(f) => (f.google ? "g:" : "") + f.nombre}
+          fila={tarjetaFav}
+          alVer={alVerFav}
+          posicion={leerPosicionLista(contextoLista)}
+          alPosicion={guardarPosicionLista}
+        />
       {/key}
     {:else}
-      {#key seccion + cat}
-        <ListaVirtual items={listaVista} alto={Math.ceil(35 + tamano * 1.58)} clave={(f) => (f.google ? "g:" : "") + f.nombre} fila={filaFav} alVer={alVerFav} padBottom={80} />
+      {#key contextoLista}
+        <ListaVirtual
+          items={listaVista}
+          alto={Math.ceil(35 + tamano * 1.58)}
+          clave={(f) => (f.google ? "g:" : "") + f.nombre}
+          fila={filaFav}
+          alVer={alVerFav}
+          padBottom={80}
+          posicion={leerPosicionLista(contextoLista)}
+          alPosicion={guardarPosicionLista}
+        />
       {/key}
     {/if}
 
