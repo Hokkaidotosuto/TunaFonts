@@ -242,7 +242,7 @@
           if (on) n.activos++;
         };
         contar(r);
-        const trozos = a.slice(r.prefijo.length).split("\\");
+        const trozos = a.split("::", 1)[0].slice(r.prefijo.length).split("\\");
         trozos.pop(); // el nombre del archivo
         let n = r;
         for (const trozo of trozos) {
@@ -570,7 +570,7 @@
         else if (p.type === "leave") soltando = false;
         else if (p.type === "drop") {
           soltando = false;
-          const rutas = (p.paths ?? []).filter((r) => /\.(ttf|otf|ttc|otc|zip)$/i.test(r));
+          const rutas = (p.paths ?? []).filter((r) => /\.(ttf|otf|ttc|otc|zip|7z|rar)$/i.test(r));
           if (!rutas.length) return avisar("err", t("err.noFuente"), t("err.noFuenteTexto"));
           const todos = ajustes.instalarPara === "todos";
           const r = await instalar(rutas, todos);
