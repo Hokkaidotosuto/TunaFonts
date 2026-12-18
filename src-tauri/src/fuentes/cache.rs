@@ -6,7 +6,7 @@ use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, fs, path::Path, time::UNIX_EPOCH};
 
-use super::{agrupar, caras_archivo, clave_ruta, leer, partir_archivo, Entrada, Familia};
+use super::{agrupar, clave_ruta, leer, Entrada, Familia};
 
 #[derive(Serialize, Deserialize, Clone)]
 pub struct Registro {
@@ -27,14 +27,11 @@ pub struct Cache {
 // 5: cada cara dice qué muestra sabe escribir (muestra), no solo si trae ideogramas.
 // 6: subcategoría dentro de serif y sans.
 // 7: el cambio de reglas de clasificación CJK invalida las categorías guardadas.
-// 8: entradas virtuales de fuentes; se invalidan al cambiar el archivo comprimido.
-const VERSION: u32 = 8;
+const VERSION: u32 = 7;
 
 fn sello(ruta: &Path) -> Option<(u64, u64)> {
-    let archivo = partir_archivo(ruta).map(|(archivo, _)| archivo);
-    let m = fs::metadata(archivo.as_deref().unwrap_or(ruta)).ok()?;
-    let fecha = m.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
-    let t = if archivo.is_some() { fecha.as_nanos() as u64 } else { fecha.as_secs() };
+    let m = fs::metadata(ruta).ok()?;
+    let t = m.modified().ok()?.duration_since(UNIX_EPOCH).ok()?.as_secs();
     Some((t, m.len()))
 }
 
@@ -69,7 +66,7 @@ impl Cache {
             .collect();
         let leidos: Vec<(String, Registro)> = pendientes
             .par_iter()
-            .map(|(k, ruta, (mtime, tam))| (k.clone(), Registro { mtime: *mtime, tam: *tam, caras: caras_archivo(ruta) }))
+            .map(|(k, ruta, (mtime, tam))| (k.clone(), Registro { mtime: *mtime, tam: *tam, caras: leer::caras(ruta) }))
             .collect();
         let n = leidos.len();
         self.archivos.extend(leidos);
