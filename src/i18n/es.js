@@ -433,6 +433,7 @@ export default {
   "errR.sinFuentes": "no trae ninguna fuente",
   "errR.zipRoto": "el archivo comprimido está dañado",
   "errR.zipGrande": "el archivo comprimido es demasiado grande",
+  "errR.sinArchive": "Esta versión de Windows no dispone de archiveint.dll para abrir .7z y .rar. Los archivos .zip siguen funcionando.",
   "errR.grande": "el archivo es demasiado grande",
   "errR.leer": "no se ha podido leer",
   "errR.admin": "no se ha podido terminar con permisos de administrador",
