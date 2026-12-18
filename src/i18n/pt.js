@@ -420,6 +420,7 @@ export default {
   "errR.sinFuentes": "não tem nenhuma fonte",
   "errR.zipRoto": "o arquivo compactado está danificado",
   "errR.zipGrande": "o arquivo compactado é grande demais",
+  "errR.sinArchive": "Esta versão do Windows não tem o arquivo archiveint.dll, necessário para abrir arquivos .7z e .rar. Os arquivos .zip continuam funcionando.",
   "errR.grande": "o arquivo é grande demais",
   "errR.leer": "não foi possível ler",
   "errR.admin": "não foi possível concluir com permissão de administrador",
