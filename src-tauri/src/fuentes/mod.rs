@@ -5,6 +5,7 @@ pub mod cache;
 pub mod cambios;
 pub mod categoria;
 pub mod leer;
+mod libarchive;
 pub mod registro;
 pub mod sistema;
 
@@ -33,6 +34,36 @@ pub fn es_fuente(ruta: &Path) -> bool {
     ruta.extension()
         .and_then(|e| e.to_str())
         .is_some_and(|e| EXTENSIONES.contains(&e.to_ascii_lowercase().as_str()))
+}
+
+const TOPE_CABECERAS: usize = 20_000;
+const DANADO: &str = "el archivo comprimido está dañado";
+pub(super) const MUCHOS: &str = "el archivo comprimido tiene demasiados archivos";
+
+pub(super) fn es_archivo(ruta: &Path) -> bool {
+    ruta.extension().is_some_and(|ext| ["zip", "7z", "rar"].iter().any(|e| ext.eq_ignore_ascii_case(e)))
+}
+
+/// Recorre el archivo una sola vez, incluso cuando las fuentes comparten un bloque comprimido.
+pub(super) fn recorrer_archivo(
+    archivo: &Path,
+    mut procesar: impl FnMut(&str, u64, &mut dyn std::io::Read) -> Result<(), String>,
+) -> Result<(), String> {
+    if !archivo.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip")) {
+        return libarchive::recorrer(archivo, procesar);
+    }
+    let fichero = fs::File::open(archivo).map_err(|e| e.to_string())?;
+    let mut zip = zip::ZipArchive::new(fichero).map_err(|_| DANADO)?;
+    if zip.len() > TOPE_CABECERAS {
+        return Err(MUCHOS.into());
+    }
+    for i in 0..zip.len() {
+        let mut entrada = zip.by_index(i).map_err(|_| DANADO)?;
+        if entrada.is_file() && !entrada.encrypted() {
+            procesar(&entrada.name().to_owned(), entrada.size(), &mut entrada)?;
+        }
+    }
+    Ok(())
 }
 
 /// Los bytes de una fuente en disco, con tope de tamaño para leerla desde memoria.

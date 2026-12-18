@@ -570,7 +570,7 @@
         else if (p.type === "leave") soltando = false;
         else if (p.type === "drop") {
           soltando = false;
-          const rutas = (p.paths ?? []).filter((r) => /\.(ttf|otf|ttc|otc|zip)$/i.test(r));
+          const rutas = (p.paths ?? []).filter((r) => /\.(ttf|otf|ttc|otc|zip|7z|rar)$/i.test(r));
           if (!rutas.length) return avisar("err", t("err.noFuente"), t("err.noFuenteTexto"));
           const todos = ajustes.instalarPara === "todos";
           const r = await instalar(rutas, todos);

@@ -230,25 +230,37 @@ async fn desinstalar(app: AppHandle, familias: Vec<String>) -> Result<Salida, St
 async fn instalar(app: AppHandle, rutas: Vec<String>, para_todos: bool) -> Result<Salida, String> {
     fondo(move || {
         let estado = app.state::<Estado>();
-        // Los .zip se abren en una carpeta temporal y se instalan las fuentes de dentro.
-        let tmp = estado.ent.datos.join("zip-temporal");
-        let _ = fs::remove_dir_all(&tmp);
+        let mut temporales = Vec::new();
         let mut archivos = Vec::new();
         let mut errores = Vec::new();
-        for (i, ruta) in rutas.iter().map(PathBuf::from).enumerate() {
-            if ruta.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip")) {
-                match fuentes_del_zip(&ruta, &tmp.join(i.to_string())) {
-                    Ok(v) if v.is_empty() => errores.push(format!("{}: no trae ninguna fuente", nombre_de(&ruta))),
-                    Ok(v) => archivos.extend(v),
-                    Err(e) => errores.push(format!("{}: {e}", nombre_de(&ruta))),
-                }
-            } else {
+        let mut fuentes_restantes = 2000;
+        let mut bytes_restantes = TOPE_INSTALACION_ARCHIVO;
+        for ruta in rutas.iter().map(PathBuf::from) {
+            if !fuentes::es_archivo(&ruta) {
                 archivos.push(ruta);
+                continue;
+            }
+            let extraidas = (|| {
+                fs::create_dir_all(&estado.ent.datos).map_err(err)?;
+                let tmp = tempfile::Builder::new().prefix("archivos-temporal-")
+                    .tempdir_in(&estado.ent.datos).map_err(err)?;
+                let (rutas, bytes) = extraer_fuentes(&ruta, tmp.path(), fuentes_restantes, bytes_restantes)?;
+                Ok::<_, String>((tmp, rutas, bytes))
+            })();
+            match extraidas {
+                Ok((_, v, _)) if v.is_empty() => errores.push(format!("{}: no trae ninguna fuente", nombre_de(&ruta))),
+                Ok((tmp, v, bytes)) => {
+                    fuentes_restantes -= v.len();
+                    bytes_restantes -= bytes;
+                    archivos.extend(v);
+                    temporales.push(tmp);
+                }
+                Err(e) => errores.push(format!("{}: {e}", nombre_de(&ruta))),
             }
         }
         let mut r = instalar_archivos(&estado, &archivos, para_todos);
+        drop(temporales);
         r.errores.extend(errores);
-        let _ = fs::remove_dir_all(&tmp);
         let (familias, _) = estado.refrescar();
         Ok(Salida { familias, resultado: r })
     })
@@ -259,45 +271,42 @@ fn nombre_de(ruta: &Path) -> String {
     ruta.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
-/// Saca las fuentes de un .zip (también de sus subcarpetas) a `destino`, cada una
-/// en su carpeta para que no choquen los nombres. Con topes, por si el zip es
-/// una bomba: 64 MB por fuente, 1 GB en total y 2000 archivos.
-fn fuentes_del_zip(zip: &Path, destino: &Path) -> Result<Vec<PathBuf>, String> {
+const TOPE_INSTALACION_ARCHIVO: u64 = 1024 * 1024 * 1024;
+
+/// Cada fuente va en su propia carpeta. Nunca se recrean las rutas del archivo.
+fn extraer_fuentes(archivo: &Path, destino: &Path, max_fuentes: usize, max_bytes: u64) -> Result<(Vec<PathBuf>, u64), String> {
     use std::io::Read;
     const POR_FUENTE: u64 = 64 * 1024 * 1024;
-    const TOTAL: u64 = 1024 * 1024 * 1024;
-    let mut z = zip::ZipArchive::new(fs::File::open(zip).map_err(err)?).map_err(|_| "el .zip está dañado".to_string())?;
-    if z.len() > 20_000 {
-        return Err("el .zip tiene demasiados archivos".into());
-    }
+    const GRANDE: &str = "el archivo comprimido es demasiado grande";
     let (mut fuera, mut total) = (Vec::new(), 0u64);
-    for i in 0..z.len() {
-        let mut e = z.by_index(i).map_err(err)?;
-        if !e.is_file() || e.encrypted() {
-            continue;
+    fuentes::recorrer_archivo(archivo, |entrada, tamano, lector| {
+        let mut partes = entrada.rsplit(['/', '\\']);
+        let nombre = partes.next().unwrap_or_default();
+        if entrada.contains(':') || nombre.starts_with("._") || partes.any(|p| p == "__MACOSX")
+            || !fuentes::es_fuente(Path::new(nombre))
+        {
+            return Ok(());
         }
-        // Solo el nombre del archivo: nada de rutas que salgan de la carpeta.
-        let Some(nombre) = Path::new(e.name()).file_name().map(|s| s.to_owned()) else { continue };
-        let nombre_txt = nombre.to_string_lossy();
-        if nombre_txt.starts_with("._") || !fuentes::es_fuente(Path::new(&nombre)) {
-            continue;
+        if fuera.len() >= max_fuentes {
+            return Err(fuentes::MUCHOS.into());
         }
-        if fuera.len() >= 2000 || e.size() > POR_FUENTE || total + e.size() > TOTAL {
-            return Err("el .zip es demasiado grande".into());
+        let tope = POR_FUENTE.min(max_bytes - total);
+        if tamano > tope {
+            return Err(GRANDE.into());
         }
-        let mut datos = Vec::with_capacity(e.size() as usize);
-        (&mut e).take(POR_FUENTE + 1).read_to_end(&mut datos).map_err(err)?;
-        if datos.len() as u64 > POR_FUENTE {
-            return Err("el .zip es demasiado grande".into());
-        }
-        total += datos.len() as u64;
         let carpeta = destino.join(fuera.len().to_string());
-        fs::create_dir_all(&carpeta).map_err(err)?;
-        let ruta = carpeta.join(&nombre);
-        fs::write(&ruta, datos).map_err(err)?;
+        fs::create_dir(&carpeta).map_err(err)?;
+        let ruta = carpeta.join(nombre);
+        let mut fichero = fs::File::create_new(&ruta).map_err(err)?;
+        let escritos = std::io::copy(&mut lector.take(tope + 1), &mut fichero).map_err(err)?;
+        if escritos > tope {
+            return Err(GRANDE.into());
+        }
+        total += escritos;
         fuera.push(ruta);
-    }
-    Ok(fuera)
+        Ok(())
+    })?;
+    Ok((fuera, total))
 }
 
 fn instalar_archivos(estado: &Estado, rutas: &[PathBuf], para_todos: bool) -> cambios::Resultado {
@@ -860,7 +869,7 @@ pub fn run() {
 }
 
 #[cfg(test)]
-mod pruebas_zip {
+mod pruebas_archivos {
     use super::*;
     use std::io::Write;
 
@@ -871,7 +880,8 @@ mod pruebas_zip {
         let zip_ruta = tmp.path().join("pack.zip");
         let mut z = zip::ZipWriter::new(fs::File::create(&zip_ruta).unwrap());
         let op = zip::write::SimpleFileOptions::default();
-        for nombre in ["Familia/Static/GochiHand-Regular.ttf", "../../fuera.ttf", "__MACOSX/._GochiHand-Regular.ttf"] {
+        for nombre in ["Familia/Static/GochiHand-Regular.ttf", "../../fuera.ttf", "__MACOSX/._GochiHand-Regular.ttf",
+            "__MACOSX/otra.ttf", "sub/._oculta.ttf", "a:b.ttf", "C:/sub/algo.ttf"] {
             z.start_file(nombre, op).unwrap();
             z.write_all(&fuente).unwrap();
         }
@@ -880,12 +890,72 @@ mod pruebas_zip {
         z.finish().unwrap();
 
         let destino = tmp.path().join("sale");
-        let v = fuentes_del_zip(&zip_ruta, &destino).unwrap();
+        let bytes = 2 * fuente.len() as u64;
+        for (cantidad, limite, mensaje) in [(1, bytes, "demasiados archivos"), (2, bytes - 1, "demasiado grande")] {
+            let parcial = tempfile::tempdir().unwrap();
+            let error = extraer_fuentes(&zip_ruta, parcial.path(), cantidad, limite).unwrap_err();
+            assert!(error.contains(mensaje));
+        }
+        fs::create_dir(&destino).unwrap();
+        let (v, total) = extraer_fuentes(&zip_ruta, &destino, 2, bytes).unwrap();
+        assert_eq!(total, bytes);
+        assert_eq!(fs::read(&v[0]).unwrap(), fuente);
         let nombres: Vec<String> = v.iter().map(|p| nombre_de(p)).collect();
         assert_eq!(nombres, ["GochiHand-Regular.ttf", "fuera.ttf"]);
         assert!(v.iter().all(|p| p.starts_with(&destino)), "{v:?}");
         assert!(!tmp.path().join("fuera.ttf").exists());
         assert!(fuentes::leer::caras(&v[0]).is_ok());
     }
-}
 
+    fn hay_archiveint() -> bool {
+        PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32/archiveint.dll").is_file()
+    }
+
+    #[test]
+    fn lee_las_fuentes_de_7z_y_rar_en_subcarpetas() {
+        if !hay_archiveint() {
+            return;
+        }
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        let fuente = fs::read(fixtures.join("GochiHand-Regular.ttf")).unwrap();
+        for nombre in ["pack.7z", "pack.rar"] {
+            let mut entradas = Vec::new();
+            fuentes::recorrer_archivo(&fixtures.join(nombre), |ruta, tamano, lector| {
+                if fuentes::es_fuente(Path::new(ruta)) {
+                    let mut datos = Vec::new();
+                    lector.read_to_end(&mut datos).unwrap();
+                    assert_eq!(tamano, fuente.len() as u64);
+                    assert_eq!(datos, fuente);
+                    entradas.push(ruta.replace('\\', "/"));
+                }
+                Ok(())
+            }).unwrap();
+            assert_eq!(entradas, ["Familia/Gochi.ttf"]);
+        }
+    }
+
+    #[test]
+    fn extraer_7z_y_rar_respeta_el_nombre_y_los_topes_de_instalacion() {
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        let fuente = fs::read(fixtures.join("GochiHand-Regular.ttf")).unwrap();
+        let bytes = fuente.len() as u64;
+        for nombre in ["pack.7z", "pack.rar"] {
+            let archivo = fixtures.join(nombre);
+            let tmp = tempfile::tempdir().unwrap();
+            let destino = tmp.path();
+            let error = extraer_fuentes(&archivo, destino, 0, bytes).unwrap_err();
+            if !hay_archiveint() {
+                assert!(error.contains("archiveint.dll"));
+                assert!(error.contains(".zip siguen funcionando"));
+                continue;
+            }
+            assert!(error.contains("demasiados archivos"), "{error}");
+            assert!(extraer_fuentes(&archivo, destino, 1, bytes - 1).unwrap_err().contains("demasiado grande"));
+            assert!(!destino.join("0").exists());
+            let (rutas, escritas) = extraer_fuentes(&archivo, destino, 1, bytes).unwrap();
+            assert_eq!(rutas, [destino.join("0").join("Gochi.ttf")]);
+            assert_eq!(fs::read(&rutas[0]).unwrap(), fuente);
+            assert_eq!(escritas, bytes);
+        }
+    }
+}
