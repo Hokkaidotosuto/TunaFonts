@@ -242,7 +242,7 @@
           if (on) n.activos++;
         };
         contar(r);
-        const trozos = a.split("::", 1)[0].slice(r.prefijo.length).split("\\");
+        const trozos = a.slice(r.prefijo.length).split("\\");
         trozos.pop(); // el nombre del archivo
         let n = r;
         for (const trozo of trozos) {
