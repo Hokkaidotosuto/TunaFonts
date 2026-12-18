@@ -422,6 +422,7 @@ export default {
   "errR.sinFuentes": "フォントが入っていません",
   "errR.zipRoto": "圧縮ファイルが壊れています",
   "errR.zipGrande": "圧縮ファイルが大きすぎます",
+  "errR.sinArchive": "このバージョンの Windows には archiveint.dll がないため、.7z と .rar は開けません。.zip は引き続き利用できます。",
   "errR.grande": "ファイルが大きすぎます",
   "errR.leer": "読み込めませんでした",
   "errR.admin": "管理者権限で完了できませんでした",
