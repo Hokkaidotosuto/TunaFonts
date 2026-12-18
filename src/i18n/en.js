@@ -426,6 +426,7 @@ export default {
   "errR.sinFuentes": "has no fonts in it",
   "errR.zipRoto": "the archive is damaged",
   "errR.zipGrande": "the archive is too big",
+  "errR.sinArchive": "This version of Windows lacks archiveint.dll, which is needed to open .7z and .rar files. You can still open .zip files.",
   "errR.grande": "the file is too big",
   "errR.leer": "couldn't read it",
   "errR.admin": "couldn't finish with admin rights",
