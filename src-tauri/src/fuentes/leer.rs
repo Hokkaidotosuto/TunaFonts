@@ -5,7 +5,7 @@
 use serde::{Deserialize, Serialize};
 use std::{
     fs::File,
-    io::{Cursor, Read, Seek, SeekFrom},
+    io::{Read, Seek, SeekFrom},
     path::Path,
 };
 
@@ -79,18 +79,8 @@ pub struct Info {
 
 pub fn info(ruta: &Path) -> Result<Info, String> {
     let mut f = File::open(ruta).map_err(|e| e.to_string())?;
-    info_lector(&mut f)
-}
-
-/// Lo mismo, con los bytes de la fuente ya en memoria (por ejemplo, una entrada comprimida).
-pub fn info_bytes(datos: &[u8]) -> Result<Info, String> {
-    let mut f = Cursor::new(datos);
-    info_lector(&mut f)
-}
-
-fn info_lector<R: Read + Seek>(f: &mut R) -> Result<Info, String> {
-    let inicio = *inicios(f)?.first().ok_or("vacío")?;
-    let t = tablas(f, inicio, &[b"name"])?;
+    let inicio = *inicios(&mut f)?.first().ok_or("vacío")?;
+    let t = tablas(&mut f, inicio, &[b"name"])?;
     let name = t[0].as_deref().and_then(ttf_parser::name::Table::parse).ok_or("sin tabla name")?;
     let url = nombre(&name, 12).or_else(|| nombre(&name, 11));
     Ok(Info {
@@ -111,7 +101,7 @@ fn be32(b: &[u8], i: usize) -> Option<u32> {
     b.get(i..i + 4).map(|s| u32::from_be_bytes([s[0], s[1], s[2], s[3]]))
 }
 
-fn leer_en<R: Read + Seek>(f: &mut R, desde: u64, largo: usize) -> std::io::Result<Vec<u8>> {
+fn leer_en(f: &mut File, desde: u64, largo: usize) -> std::io::Result<Vec<u8>> {
     let mut v = vec![0; largo];
     f.seek(SeekFrom::Start(desde))?;
     f.read_exact(&mut v)?;
@@ -119,7 +109,7 @@ fn leer_en<R: Read + Seek>(f: &mut R, desde: u64, largo: usize) -> std::io::Resu
 }
 
 /// Las tablas pedidas (por etiqueta) de la fuente que empieza en `inicio`.
-fn tablas<R: Read + Seek>(f: &mut R, inicio: u64, quiero: &[&[u8; 4]]) -> Result<Vec<Option<Vec<u8>>>, String> {
+fn tablas(f: &mut File, inicio: u64, quiero: &[&[u8; 4]]) -> Result<Vec<Option<Vec<u8>>>, String> {
     let cab = leer_en(f, inicio, 12).map_err(|e| e.to_string())?;
     let n = be16(&cab, 4).ok_or("cabecera corta")? as usize;
     if n == 0 || n > 512 {
@@ -139,7 +129,7 @@ fn tablas<R: Read + Seek>(f: &mut R, inicio: u64, quiero: &[&[u8; 4]]) -> Result
 }
 
 /// Desplazamientos de cada fuente del archivo (una, o varias si es .ttc).
-fn inicios<R: Read + Seek>(f: &mut R) -> Result<Vec<u64>, String> {
+fn inicios(f: &mut File) -> Result<Vec<u64>, String> {
     let cab = leer_en(f, 0, 12).map_err(|_| "no es una fuente".to_string())?;
     match &cab[0..4] {
         b"ttcf" => {
@@ -268,20 +258,9 @@ fn muestra_de(cmap: Option<&[u8]>, os2: Option<&[u8]>, familia: &str) -> &'stati
 /// Todas las caras de un archivo, con su categoría.
 pub fn caras(ruta: &Path) -> Result<Vec<Cara>, String> {
     let mut f = File::open(ruta).map_err(|e| e.to_string())?;
-    caras_lector(&mut f, ruta)
-}
-
-/// Las caras de una fuente cuyos bytes ya están en memoria. `ruta` solo sirve
-/// para poner un nombre si la tabla `name` no lo trae (una entrada comprimida).
-pub fn caras_bytes(datos: &[u8], ruta: &Path) -> Result<Vec<Cara>, String> {
-    let mut f = Cursor::new(datos);
-    caras_lector(&mut f, ruta)
-}
-
-fn caras_lector<R: Read + Seek>(f: &mut R, ruta: &Path) -> Result<Vec<Cara>, String> {
     let mut fuera = Vec::new();
-    for inicio in inicios(f)? {
-        let t = tablas(f, inicio, &[b"name", b"OS/2", b"GSUB", b"cmap"])?;
+    for inicio in inicios(&mut f)? {
+        let t = tablas(&mut f, inicio, &[b"name", b"OS/2", b"GSUB", b"cmap"])?;
         let name = t[0].as_deref().and_then(ttf_parser::name::Table::parse).ok_or("sin tabla name")?;
         let os2 = t[1].as_deref();
         let rasgos = rasgos_gsub(t[2].as_deref());
@@ -323,18 +302,8 @@ fn caras_lector<R: Read + Seek>(f: &mut R, ruta: &Path) -> Result<Vec<Cara>, Str
 /// sin controles ni espacios, como mucho `tope`.
 pub fn caracteres(ruta: &Path, tope: usize) -> Result<Vec<u32>, String> {
     let mut f = File::open(ruta).map_err(|e| e.to_string())?;
-    caracteres_lector(&mut f, tope)
-}
-
-/// Lo mismo, con los bytes ya en memoria.
-pub fn caracteres_bytes(datos: &[u8], tope: usize) -> Result<Vec<u32>, String> {
-    let mut f = Cursor::new(datos);
-    caracteres_lector(&mut f, tope)
-}
-
-fn caracteres_lector<R: Read + Seek>(f: &mut R, tope: usize) -> Result<Vec<u32>, String> {
-    let inicio = *inicios(f)?.first().ok_or("vacío")?;
-    let t = tablas(f, inicio, &[b"cmap"])?;
+    let inicio = *inicios(&mut f)?.first().ok_or("vacío")?;
+    let t = tablas(&mut f, inicio, &[b"cmap"])?;
     let cmap = t[0].as_deref().and_then(ttf_parser::cmap::Table::parse).ok_or("sin tabla cmap")?;
     let mut set = std::collections::BTreeSet::new();
     for sub in cmap.subtables {
