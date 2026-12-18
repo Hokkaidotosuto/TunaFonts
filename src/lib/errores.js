@@ -13,6 +13,7 @@ const FRASES = [
   ["no es una fuente", "errR.noFuente"],
   ["el archivo no trae ninguna fuente", "errR.sinFuentes"],
   ["no trae ninguna fuente", "errR.sinFuentes"],
+  ["Esta versión de Windows no dispone de archiveint.dll para abrir .7z y .rar. Los archivos .zip siguen funcionando.", "errR.sinArchive"],
   ["el archivo comprimido está dañado", "errR.zipRoto"],
   ["el archivo comprimido es demasiado grande", "errR.zipGrande"],
   ["el archivo comprimido tiene demasiados archivos", "errR.zipGrande"],
@@ -28,6 +29,6 @@ const FRASES = [
 export function traducirError(texto) {
   if (typeof texto !== "string" || !texto || idioma() === "es") return texto;
   let s = texto;
-  for (const [frase, clave] of FRASES) if (s.includes(frase)) s = s.replace(frase, t(clave));
+  for (const [frase, clave] of FRASES) if (s.includes(frase)) s = s.replaceAll(frase, t(clave));
   return s;
 }
