@@ -425,6 +425,7 @@ export default {
   "errR.sinFuentes": "里面没有字体",
   "errR.zipRoto": "压缩包已损坏",
   "errR.zipGrande": "压缩包太大",
+  "errR.sinArchive": "此版本的 Windows 缺少 archiveint.dll，无法打开 .7z 和 .rar 压缩包。仍可正常打开 .zip。",
   "errR.grande": "文件太大",
   "errR.leer": "无法读取",
   "errR.admin": "无法以管理员权限完成",
