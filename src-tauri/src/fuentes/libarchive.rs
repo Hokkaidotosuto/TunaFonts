@@ -1,8 +1,6 @@
 //! Lector de 7z y RAR con la libarchive incluida en algunas versiones de Windows.
 
-use super::{
-    nombre_fuente_en_archivo, TOPE_ENTRADAS_ARCHIVO, TOPE_ENTRADA_ARCHIVO, TOPE_TOTAL_ARCHIVO,
-};
+use super::{DANADO, MUCHOS, TOPE_CABECERAS};
 use std::{
     ffi::{c_char, c_int, c_void, CStr},
     mem,
@@ -23,17 +21,13 @@ const ARCHIVE_OK: c_int = 0;
 const ARCHIVE_EOF: c_int = 1;
 const ARCHIVE_WARN: c_int = -20;
 const AE_IFREG: u16 = 0o100000;
-const DANADO: &str = "el archivo comprimido está dañado";
-const GRANDE: &str = "el archivo comprimido es demasiado grande";
-const MUCHOS: &str = "el archivo comprimido tiene demasiados archivos";
-const SIN_DLL: &str =
-    "Esta versión de Windows no ofrece archiveint.dll para abrir archivos 7z y RAR";
+const SIN_DLL: &str = "Esta versión de Windows no dispone de archiveint.dll para abrir .7z y .rar. Los archivos .zip siguen funcionando.";
 const BLOQUE: usize = 64 * 1024;
 
 struct Biblioteca(HMODULE);
 
 impl Biblioteca {
-    fn cargar() -> Result<Self, String> {
+    fn cargar(nombre: &str) -> Result<Self, String> {
         let mut directorio = [0u16; 260];
         // SAFETY: el búfer admite el número de unidades UTF-16 indicado.
         let longitud =
@@ -43,7 +37,8 @@ impl Biblioteca {
             return Err(SIN_DLL.into());
         }
         let mut ruta = directorio[..longitud].to_vec();
-        ruta.extend("\\archiveint.dll".encode_utf16());
+        ruta.push(b'\\' as u16);
+        ruta.extend(nombre.encode_utf16());
         ruta.push(0);
         // SAFETY: la ruta absoluta a System32 está terminada en NUL.
         let modulo = unsafe { LoadLibraryW(ruta.as_ptr()) };
@@ -71,12 +66,12 @@ macro_rules! api_libarchive {
 
         impl Api {
             fn cargar() -> Result<Self, String> {
-                let biblioteca = Biblioteca::cargar()?;
+                let biblioteca = Biblioteca::cargar("archiveint.dll")?;
                 $(
                     // SAFETY: la DLL sigue cargada y los nombres terminan en NUL.
                     let simbolo = unsafe {
                         GetProcAddress(biblioteca.0, concat!(stringify!($nombre), "\0").as_ptr())
-                    }.ok_or_else(|| format!("{SIN_DLL} (falta {})", stringify!($nombre)))?;
+                    }.ok_or(SIN_DLL)?;
                     // SAFETY: la firma coincide con la API C exportada bajo este nombre.
                     let $nombre = unsafe {
                         mem::transmute::<_, unsafe extern "C" fn($($arg),*) -> $retorno>(simbolo)
@@ -182,7 +177,7 @@ impl Lector {
         }
     }
 
-    fn siguiente_fuente(&mut self) -> Result<Option<Entrada>, String> {
+    fn siguiente(&mut self) -> Result<Option<Entrada>, String> {
         let a = self.archivo.as_ptr();
         loop {
             let mut entrada = ptr::null_mut();
@@ -194,7 +189,7 @@ impl Lector {
                     ARCHIVE_OK | ARCHIVE_WARN => (),
                     _ => return Err(self.error()),
                 }
-                if self.encabezados >= TOPE_ENTRADAS_ARCHIVO {
+                if self.encabezados >= TOPE_CABECERAS {
                     return Err(MUCHOS.into());
                 }
                 self.encabezados += 1;
@@ -219,39 +214,22 @@ impl Lector {
                 let Ok(nombre) = String::from_utf16(slice::from_raw_parts(ruta, longitud)) else {
                     continue;
                 };
-                let nombre = nombre.replace('\\', "/");
-                if nombre_fuente_en_archivo(&nombre) {
-                    return Ok(Some(Entrada { nombre, tamano }));
-                }
+                return Ok(Some(Entrada { nombre, tamano }));
             }
         }
     }
+}
 
-    fn datos(&mut self, tope: u64) -> Result<Vec<u8>, String> {
-        let mut datos = Vec::new();
-        let mut bloque = [0; BLOQUE];
-        loop {
-            // Se pide un byte extra al llegar al límite para detectar una entrada que lo supere.
-            let pedido = (tope - datos.len() as u64 + 1).min(BLOQUE as u64) as usize;
-            // SAFETY: el lector tiene una entrada abierta y el búfer admite pedido bytes.
-            let leidos = unsafe {
-                (self.api.archive_read_data)(
-                    self.archivo.as_ptr(),
-                    bloque.as_mut_ptr().cast(),
-                    pedido,
-                )
-            };
-            if leidos == 0 {
-                return Ok(datos);
-            }
-            if leidos < 0 || leidos as usize > pedido {
-                return Err(self.error());
-            }
-            if datos.len() as u64 + leidos as u64 > tope {
-                return Err(GRANDE.into());
-            }
-            datos.extend_from_slice(&bloque[..leidos as usize]);
+impl std::io::Read for Lector {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        // SAFETY: hay una entrada abierta y el búfer admite buf.len() bytes.
+        let n = unsafe {
+            (self.api.archive_read_data)(self.archivo.as_ptr(), buf.as_mut_ptr().cast(), buf.len())
+        };
+        if n < 0 || n as usize > buf.len() {
+            return Err(std::io::Error::other(self.error()));
         }
+        Ok(n as usize)
     }
 }
 
@@ -262,33 +240,23 @@ impl Drop for Lector {
     }
 }
 
-pub(super) fn listar(archivo: &Path) -> Result<Vec<String>, String> {
+pub(super) fn recorrer(
+    archivo: &Path,
+    mut procesar: impl FnMut(&str, u64, &mut dyn std::io::Read) -> Result<(), String>,
+) -> Result<(), String> {
     let mut lector = Lector::abrir(archivo)?;
-    let mut fuentes = Vec::new();
-    let mut total = 0;
-    while let Some(entrada) = lector.siguiente_fuente()? {
-        if entrada.tamano > TOPE_ENTRADA_ARCHIVO {
-            continue;
-        }
-        total += entrada.tamano;
-        if total > TOPE_TOTAL_ARCHIVO {
-            return Err(GRANDE.into());
-        }
-        fuentes.push(entrada.nombre);
+    while let Some(entrada) = lector.siguiente()? {
+        procesar(&entrada.nombre, entrada.tamano, &mut lector)?;
     }
-    Ok(fuentes)
+    Ok(())
 }
 
-pub(super) fn leer(archivo: &Path, nombre: &str, tope: u64) -> Result<Vec<u8>, String> {
-    let mut lector = Lector::abrir(archivo)?;
-    let tope = tope.min(TOPE_ENTRADA_ARCHIVO);
-    while let Some(entrada) = lector.siguiente_fuente()? {
-        if entrada.nombre == nombre {
-            if entrada.tamano > tope {
-                return Err(GRANDE.into());
-            }
-            return lector.datos(tope);
-        }
+#[test]
+fn sin_dll_se_indica_que_zip_sigue_funcionando() {
+    let error = Biblioteca::cargar("tuna-prueba-inexistente.dll")
+        .err()
+        .unwrap();
+    for texto in ["archiveint.dll", ".7z", ".rar", ".zip siguen funcionando"] {
+        assert!(error.contains(texto));
     }
-    Err(format!("no está en el archivo comprimido: {nombre}"))
 }
