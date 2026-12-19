@@ -9,7 +9,8 @@ export const biblioteca = $state({
   listo: false,
 });
 
-const store = enTauri ? new LazyStore("biblioteca.json", { autoSave: 150 }) : null;
+// Misma carpeta de datos que ajustes.json (junto al .exe en la portable, o en AppData en la instalada).
+const store = enTauri ? new LazyStore(window.__TUNA__?.rutaBiblioteca || "biblioteca.json", { autoSave: 150 }) : null;
 
 export async function iniciarBiblioteca() {
   if (store) {
