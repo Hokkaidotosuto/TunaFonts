@@ -16,8 +16,9 @@ use std::{
 };
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WebviewUrl, WebviewWindowBuilder};
 
-/// Mismo archivo que usa tauri-plugin-store desde la interfaz (ver src/lib/ajustes.svelte.js).
+/// Mismos archivos que usa tauri-plugin-store desde la interfaz (ver src/lib/ajustes.svelte.js y biblioteca.svelte.js).
 const AJUSTES: &str = "ajustes.json";
+const BIBLIOTECA: &str = "biblioteca.json";
 
 /// Fondo de la ventana de cada tema (--win en src/app.css): así no hay
 /// destello blanco mientras carga la página.
@@ -617,11 +618,40 @@ async fn google_instalar(app: AppHandle, familia: String) -> Result<Salida, Stri
 
 // ---- actualizaciones y enlaces ----
 
+/// Carpeta del ejecutable si esta copia es portable (la instalada tiene su desinstalador al lado).
+fn carpeta_portable_de(exe: &Path) -> Option<PathBuf> {
+    let dir = exe.parent()?;
+    (!dir.join("uninstall.exe").is_file()).then(|| dir.to_path_buf())
+}
+
+fn es_portable_en(exe: &Path) -> bool {
+    carpeta_portable_de(exe).is_some()
+}
+
+/// Carpeta de datos de la app: junto al ejecutable en la portable, o `app_data_dir` en la instalada.
+fn carpeta_datos_para(exe: Option<&Path>, app_data_dir: &Path) -> PathBuf {
+    exe.and_then(carpeta_portable_de).unwrap_or_else(|| app_data_dir.to_path_buf())
+}
+
+fn ruta_archivo_datos(datos: &Path, nombre: &str) -> PathBuf {
+    datos.join(nombre)
+}
+
+/// Carpeta de datos activa: la de `Estado` si ya arrancó, o la resuelta para esta copia.
+pub(crate) fn carpeta_datos(app: &AppHandle) -> Result<PathBuf, String> {
+    if let Some(estado) = app.try_state::<Estado>() {
+        return Ok(estado.ent.datos.clone());
+    }
+    let exe = std::env::current_exe().ok();
+    let app_data = app.path().app_data_dir().map_err(err)?;
+    Ok(carpeta_datos_para(exe.as_deref(), &app_data))
+}
+
 /// La portable no se puede actualizar sola (el actualizador instalaría la app):
 /// en ella el aviso lleva a la página de la release. La instalada tiene su desinstalador al lado.
 #[tauri::command]
 fn es_portable() -> bool {
-    std::env::current_exe().ok().and_then(|e| e.parent().map(|d| !d.join("uninstall.exe").is_file())).unwrap_or(true)
+    std::env::current_exe().ok().map_or(true, |e| es_portable_en(&e))
 }
 
 /// Abre en el navegador una de estas direcciones fijas: la interfaz no puede pedir otra.
@@ -664,14 +694,16 @@ fn mostrar_en_explorador(ruta: String) -> Result<(), String> {
 
 // ---- arranque ----
 
-fn leer_ajustes(app: &AppHandle) -> Value {
-    app.path()
-        .app_data_dir()
+fn leer_ajustes_en(datos: &Path) -> Value {
+    fs::read_to_string(ruta_archivo_datos(datos, AJUSTES))
         .ok()
-        .and_then(|d| fs::read_to_string(d.join(AJUSTES)).ok())
         .and_then(|t| serde_json::from_str::<Value>(&t).ok())
         .filter(Value::is_object)
         .unwrap_or_else(|| json!({}))
+}
+
+fn leer_ajustes(app: &AppHandle) -> Value {
+    carpeta_datos(app).ok().map(|d| leer_ajustes_en(&d)).unwrap_or_else(|| json!({}))
 }
 
 /// Antes de la primera línea de la página: los ajustes guardados y el tema
@@ -780,7 +812,7 @@ pub fn run() {
         ])
         .setup(|app| {
             let handle = app.handle().clone();
-            let datos = app.path().app_data_dir()?;
+            let datos = carpeta_datos(&handle)?;
             // Con Windows (--oculta) se queda en la bandeja; tras actualizarse, no.
             let oculta = inicio::arrancar_oculta(&datos);
             // Primera vez con esta versión (recién instalada o actualizada): que el
@@ -839,6 +871,8 @@ pub fn run() {
             bandeja::crear(&handle, tema, ajustes["idioma"].as_str().unwrap_or(idioma_windows()))?;
             let inicio = json!({
                 "ajustes": ajustes,
+                "rutaAjustes": ruta_archivo_datos(&datos, AJUSTES).to_string_lossy(),
+                "rutaBiblioteca": ruta_archivo_datos(&datos, BIBLIOTECA).to_string_lossy(),
                 "version": app.package_info().version.to_string(),
                 "idiomaSistema": idioma_windows(),
             });
@@ -957,5 +991,101 @@ mod pruebas_archivos {
             assert_eq!(fs::read(&rutas[0]).unwrap(), fuente);
             assert_eq!(escritas, bytes);
         }
+    }
+}
+
+#[cfg(test)]
+mod pruebas_portable {
+    use super::*;
+
+    #[test]
+    fn instalada_con_uninstall_usa_app_data_dir() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir_exe = tmp.path().join("instalada");
+        let app_data = tmp.path().join("appdata");
+        fs::create_dir_all(&dir_exe).unwrap();
+        let exe = dir_exe.join("tuna-fonts.exe");
+        fs::write(&exe, b"").unwrap();
+        fs::write(dir_exe.join("uninstall.exe"), b"").unwrap();
+
+        assert!(!es_portable_en(&exe));
+        assert_eq!(carpeta_portable_de(&exe), None);
+        let datos = carpeta_datos_para(Some(&exe), &app_data);
+        assert_eq!(datos, app_data);
+        assert_eq!(ruta_archivo_datos(&datos, AJUSTES), app_data.join(AJUSTES));
+        assert_eq!(ruta_archivo_datos(&datos, BIBLIOTECA), app_data.join(BIBLIOTECA));
+    }
+
+    #[test]
+    fn portable_sin_uninstall_usa_carpeta_del_exe() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir_exe = tmp.path().join("portable");
+        let app_data = tmp.path().join("appdata");
+        fs::create_dir_all(&dir_exe).unwrap();
+        let exe = dir_exe.join("tuna-fonts.exe");
+        fs::write(&exe, b"").unwrap();
+
+        assert!(es_portable_en(&exe));
+        assert_eq!(carpeta_portable_de(&exe).as_deref(), Some(dir_exe.as_path()));
+        let datos = carpeta_datos_para(Some(&exe), &app_data);
+        assert_eq!(datos, dir_exe);
+        assert_eq!(ruta_archivo_datos(&datos, AJUSTES), dir_exe.join(AJUSTES));
+        assert_eq!(ruta_archivo_datos(&datos, BIBLIOTECA), dir_exe.join(BIBLIOTECA));
+    }
+
+    #[test]
+    fn uninstall_como_carpeta_no_cuenta_como_instalada() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir_exe = tmp.path().join("portable");
+        let app_data = tmp.path().join("appdata");
+        fs::create_dir_all(dir_exe.join("uninstall.exe")).unwrap();
+        let exe = dir_exe.join("tuna-fonts.exe");
+
+        assert!(es_portable_en(&exe));
+        assert_eq!(carpeta_datos_para(Some(&exe), &app_data), dir_exe);
+    }
+
+    #[test]
+    fn sin_exe_recurre_a_app_data_dir() {
+        let tmp = tempfile::tempdir().unwrap();
+        let app_data = tmp.path().join("appdata");
+        assert_eq!(carpeta_datos_para(None, &app_data), app_data);
+    }
+
+    #[test]
+    fn ajustes_y_store_apuntan_a_la_misma_ruta_absoluta() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir_exe = tmp.path().join("portable");
+        let app_data = tmp.path().join("appdata");
+        fs::create_dir_all(&dir_exe).unwrap();
+        fs::create_dir_all(&app_data).unwrap();
+        let exe = dir_exe.join("tuna-fonts.exe");
+        fs::write(dir_exe.join(AJUSTES), r#"{"tema":"dark","alCerrar":"salir"}"#).unwrap();
+        fs::write(app_data.join(AJUSTES), r#"{"tema":"light","alCerrar":"bandeja"}"#).unwrap();
+
+        // Portable: ruta absoluta junto al .exe; al resolverla sobre AppData (como hace
+        // tauri-plugin-store con PathBuf::push), se conserva la ruta absoluta.
+        let datos_portable = carpeta_datos_para(Some(&exe), &app_data);
+        let ruta_store = ruta_archivo_datos(&datos_portable, AJUSTES);
+        assert!(ruta_store.is_absolute());
+        assert_eq!(app_data.join(&ruta_store), dir_exe.join(AJUSTES));
+        let leidos = leer_ajustes_en(&datos_portable);
+        assert_eq!(leidos["tema"].as_str(), Some("dark"));
+        assert_eq!(leidos["alCerrar"].as_str(), Some("salir"));
+
+        // Instalada: misma lógica, pero desde app_data_dir.
+        fs::write(dir_exe.join("uninstall.exe"), b"").unwrap();
+        let datos_instalada = carpeta_datos_para(Some(&exe), &app_data);
+        assert_eq!(ruta_archivo_datos(&datos_instalada, AJUSTES), app_data.join(AJUSTES));
+        let leidos_inst = leer_ajustes_en(&datos_instalada);
+        assert_eq!(leidos_inst["tema"].as_str(), Some("light"));
+        assert_eq!(leidos_inst["alCerrar"].as_str(), Some("bandeja"));
+
+        // Archivo ausente o inválido: objeto vacío.
+        let vacia = tmp.path().join("vacia");
+        assert_eq!(leer_ajustes_en(&vacia), json!({}));
+        fs::create_dir_all(&vacia).unwrap();
+        fs::write(vacia.join(AJUSTES), "[]").unwrap();
+        assert_eq!(leer_ajustes_en(&vacia), json!({}));
     }
 }
