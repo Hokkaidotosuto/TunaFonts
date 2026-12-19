@@ -74,7 +74,8 @@ export function ponerIdioma(idioma) {
 const oscuroSistema = matchMedia("(prefers-color-scheme: dark)");
 export const temaActual = () => ajustes.tema ?? (oscuroSistema.matches ? "dark" : "light");
 
-const store = enTauri ? new LazyStore("ajustes.json", { autoSave: 150 }) : null;
+// Ruta absoluta resuelta por Rust: junto al .exe en la portable, o en AppData en la instalada.
+const store = enTauri ? new LazyStore(inicio.rutaAjustes || "ajustes.json", { autoSave: 150 }) : null;
 
 $effect.root(() => {
   // Al cambiar de tema, sin transiciones durante un par de fotogramas: con
