@@ -107,8 +107,7 @@ pub fn poner_inicio_windows(activar: bool) -> Result<bool, String> {
 /// Antes de instalar una actualización: que la app vuelva a la vista al reabrirse.
 #[tauri::command]
 pub fn marcar_mostrar_al_abrir(app: tauri::AppHandle) -> Result<(), String> {
-    use tauri::Manager;
-    marcar_mostrar(&app.path().app_data_dir().map_err(err)?)
+    marcar_mostrar(&crate::carpeta_datos(&app)?)
 }
 
 #[cfg(test)]
