@@ -1,5 +1,5 @@
 <script>
-  import { SlidersHorizontal, Sun, Moon, Plus, ChevronRight } from "@lucide/svelte";
+  import { SlidersHorizontal, Sun, Moon, Plus, ChevronRight, EyeOff, Eye } from "@lucide/svelte";
   import Segmentado from "./Segmentado.svelte";
   import Actualizacion from "./Actualizacion.svelte";
   import Apoyo from "./Apoyo.svelte";
@@ -11,6 +11,7 @@
   let {
     seccion, cat, cuentas, catCuentas, rasgo = null, rasgoCuentas = {}, subcat = null, subCuentas = {}, colecciones, carpetas, abiertas = {}, plegados = {}, verCategorias = true, verRasgos = true, pie, renombrando = $bindable(),
     onseccion, oncat, onsubcat, onrasgo, onnueva, onrenombrar, onanadirCarpeta, onabrir, onalternarCarpeta, onplegar, onajustes, onacerca,
+    excluidas = [], cambiandoCarpetas = false, onexcluir, onincluir,
   } = $props();
 
   const CATEGORIAS = ["sans", "serif", "script", "display", "mono", "otros"];
@@ -102,6 +103,11 @@
       <span class="texto">{c.nombre}</span>
       <span class="cuenta num">{c.cuenta}</span>
     </button>
+    {#if c.puedeExcluir}
+      <button type="button" class="excluir" title={t("car.excluir")} aria-label={t("car.excluir")} disabled={cambiandoCarpetas} onclick={() => onexcluir(c.ruta)}>
+        <EyeOff size={14} />
+      </button>
+    {/if}
   </div>
   {#if abierta}
     {#each c.hijos as h (h.ruta)}
@@ -117,10 +123,10 @@
   </button>
 {/snippet}
 
-{#snippet cabecera(grupo, texto, titulo, alPulsar)}
+{#snippet cabecera(grupo, texto, titulo, alPulsar, deshabilitado = false)}
   <div class="titulo con-mas">
     {@render plegable(grupo, texto)}
-    <button type="button" class="mas" onclick={alPulsar} title={titulo} aria-label={titulo}>
+    <button type="button" class="mas" disabled={deshabilitado} onclick={alPulsar} title={titulo} aria-label={titulo}>
       <Plus size={13} strokeWidth={2} />
     </button>
   </div>
@@ -183,10 +189,23 @@
     </div>
 
     <div class="grupo">
-      {@render cabecera("car", t("grupo.carpetas"), t("car.anadir"), onanadirCarpeta)}
+      {@render cabecera("car", t("grupo.carpetas"), t("car.anadir"), onanadirCarpeta, cambiandoCarpetas)}
       {#each plegados.car ? [] : carpetas as c (c.ruta)}
         {@render carpetaNodo(c)}
       {/each}
+      {#if !plegados.car && excluidas.length}
+        <div class="excluidas">
+          <div class="titulo">{t("car.excluidas")}</div>
+          {#each excluidas as c (c.ruta)}
+            <div class="nodo excluida">
+              <span class="texto" title={c.ruta}>{c.nombre}</span>
+              <button type="button" class="incluir" title={t("car.incluir")} aria-label={t("car.incluir") + " · " + c.nombre} disabled={cambiandoCarpetas} onclick={() => onincluir(c.ruta)}>
+                <Eye size={14} />
+              </button>
+            </div>
+          {/each}
+        </div>
+      {/if}
     </div>
 
     <!-- Solo las categorías con alguna fuente (y la elegida, aunque se quede vacía, para poder quitarla). -->
@@ -289,6 +308,7 @@
   }
   .mas :global(svg) { display: block; }
   .mas:hover { background: var(--hov); color: var(--ink); }
+  .mas:disabled { opacity: 0.3; cursor: default; }
   .texto { flex: 1 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding-right: 1px; }
   .cuenta { margin-left: auto; font-size: var(--fs-small); color: var(--ink3); }
   /* Títulos de sección que se pliegan: la flecha solo se ve al pasar o si está plegada */
@@ -340,6 +360,16 @@
   .estado:not(:disabled):hover::after { transform: scale(1.3); }
   .estado:disabled { cursor: default; }
   .nombre { flex: 1 1 auto; min-width: 0; height: 30px; display: flex; align-items: center; gap: 9px; padding: 0 10px 0 2px !important; font: 500 var(--fs-body) var(--sans); text-align: left; }
+  .nodo .excluir, .nodo .incluir {
+    flex: none; width: 24px; height: 24px; margin-right: 2px; display: grid; place-items: center;
+    border-radius: 5px; color: var(--ink2);
+  }
+  .excluir { opacity: 0.35; transition: opacity 0.15s; }
+  .nodo:hover .excluir, .excluir:focus-visible { opacity: 1; }
+  .nodo .excluir:hover, .nodo .incluir:hover { background: var(--hov); color: var(--ink); }
+  .excluir:disabled, .incluir:disabled { opacity: 0.3; }
+  .excluidas { margin-top: 6px; }
+  .excluida { height: 26px; padding-left: 10px; font-size: var(--fs-small); }
 
   .renombrar {
     height: 30px;
