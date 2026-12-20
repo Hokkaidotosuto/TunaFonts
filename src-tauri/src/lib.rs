@@ -32,7 +32,7 @@ pub struct Estado {
     ent: Entorno,
     cache: Mutex<Cache>,
     /// Carpetas vigiladas.
-    carpetas: Mutex<Vec<PathBuf>>,
+    carpetas: Mutex<CarpetasVigiladas>,
     /// Fuentes de carpetas vigiladas cargadas ahora en la sesión.
     cargadas: Mutex<HashSet<String>>,
     /// Las que se han cambiado a mano en esta sesión respecto a lo normal
@@ -40,15 +40,12 @@ pub struct Estado {
     apagadas: Mutex<HashSet<String>>,
     /// Ajuste: las fuentes de carpetas vigiladas empiezan desactivadas.
     carpetas_apagadas: std::sync::atomic::AtomicBool,
-    vigilante: Mutex<Option<notify::RecommendedWatcher>>,
+    vigilante: Mutex<EstadoVigilante>,
 }
 
 impl Estado {
     fn archivo_cache(&self) -> PathBuf {
         self.ent.datos.join("fonts-cache.json")
-    }
-    fn archivo_carpetas(&self) -> PathBuf {
-        self.ent.datos.join("carpetas.json")
     }
     /// Las fuentes de carpetas vigiladas cambiadas a mano: se guardan para que
     /// lo que activas o desactivas siga así al volver a abrir la app.
@@ -63,7 +60,7 @@ impl Estado {
     fn entradas(&self) -> Vec<fuentes::Entrada> {
         let carpetas = self.carpetas.lock().unwrap().clone();
         let apagadas = self.apagadas.lock().unwrap();
-        let mut v = fuentes::entradas(&self.ent, &carpetas);
+        let mut v = fuentes::entradas_con_exclusiones(&self.ent, &carpetas.raices, &carpetas.excluidas);
         for e in v.iter_mut().filter(|e| e.origen == Origen::Carpeta) {
             e.activa = apagadas.contains(&fuentes::clave_ruta(&e.ruta)) == self.carpetas_apagadas.load(std::sync::atomic::Ordering::Relaxed);
         }
@@ -81,6 +78,9 @@ impl Estado {
         (familias, leidas)
     }
     fn sincronizar_carpetas(&self, entradas: &[fuentes::Entrada]) {
+        if !self.ent.tocar_windows {
+            return;
+        }
         let mut cargadas = self.cargadas.lock().unwrap();
         let quiero: HashSet<String> = entradas
             .iter()
@@ -105,6 +105,9 @@ impl Estado {
         }
     }
     fn descargar_carpetas(&self) {
+        if !self.ent.tocar_windows {
+            return;
+        }
         let mut cargadas = self.cargadas.lock().unwrap();
         for k in cargadas.drain() {
             win::descargar(Path::new(&k), false);
@@ -481,28 +484,187 @@ async fn info_fuente(ruta: String) -> Result<fuentes::leer::Info, String> {
 
 // ---- carpetas vigiladas ----
 
-fn guardar_carpetas(estado: &Estado) {
-    let c: Vec<String> = estado.carpetas.lock().unwrap().iter().map(|p| p.to_string_lossy().into_owned()).collect();
-    let _ = fs::create_dir_all(&estado.ent.datos);
-    let _ = fs::write(estado.archivo_carpetas(), serde_json::to_vec(&c).unwrap_or_default());
+#[derive(Clone, Default)]
+struct CarpetasVigiladas {
+    raices: Vec<PathBuf>,
+    excluidas: Vec<PathBuf>,
+    version: u64,
+}
+
+struct EstadoVigilante<W = notify::RecommendedWatcher> {
+    version: Option<u64>,
+    activo: Option<W>,
+}
+
+impl<W> Default for EstadoVigilante<W> {
+    fn default() -> Self {
+        Self { version: None, activo: None }
+    }
+}
+
+impl<W> EstadoVigilante<W> {
+    fn necesita(&self, version: u64) -> bool {
+        self.version.is_none_or(|actual| version > actual)
+    }
+
+    fn instalar(&mut self, version: u64, watcher: W) -> bool {
+        if !self.necesita(version) {
+            return false;
+        }
+        self.version = Some(version);
+        self.activo = Some(watcher);
+        true
+    }
+}
+
+impl CarpetasVigiladas {
+    const RAICES: &'static str = "carpetas.json";
+    const EXCLUIDAS: &'static str = "carpetas-excluidas.json";
+
+    fn cargar(datos: &Path) -> Self {
+        Self {
+            raices: fuentes::leer_json(&datos.join(Self::RAICES)),
+            excluidas: fuentes::leer_json(&datos.join(Self::EXCLUIDAS)),
+            version: 0,
+        }
+    }
+
+    fn anadir(&mut self, datos: &Path, ruta: &Path) -> Result<(), String> {
+        if !ruta.is_absolute() || !ruta.is_dir() {
+            return Err("La ruta debe ser una carpeta existente y absoluta.".into());
+        }
+        let ruta = std::path::absolute(ruta).map_err(err)?;
+        let clave = fuentes::clave_carpeta(&ruta);
+        let real = fs::canonicalize(&ruta).ok().map(|r| fuentes::clave_carpeta(&r));
+        if self.raices.iter().any(|x| {
+            fuentes::clave_carpeta(x) == clave
+                || real.is_some() && fs::canonicalize(x).ok().map(|r| fuentes::clave_carpeta(&r)) == real
+        }) {
+            return Ok(());
+        }
+        for exc in &self.excluidas {
+            let clave_exc = fuentes::clave_carpeta(exc);
+            let real_exc = fs::canonicalize(exc).ok().map(|r| fuentes::clave_carpeta(&r));
+            if clave.starts_with(&clave_exc)
+                || real.as_ref().zip(real_exc.as_ref()).is_some_and(|(r, re)| r.starts_with(re))
+            {
+                return Err(
+                    "Esta carpeta o una carpeta superior está excluida. Vuelve a incluirla antes de añadirla como raíz.".into(),
+                );
+            }
+        }
+        let mut raices = self.raices.clone();
+        raices.push(ruta);
+        fuentes::escribir_json(&datos.join(Self::RAICES), &raices)?;
+        self.raices = raices;
+        self.version += 1;
+        Ok(())
+    }
+
+    fn excluir(&mut self, datos: &Path, ruta: &Path) -> Result<(), String> {
+        if !ruta.is_absolute() || !ruta.is_dir() {
+            return Err("La ruta debe ser una carpeta existente y absoluta.".into());
+        }
+        let ruta = std::path::absolute(ruta).map_err(err)?;
+        let clave = fuentes::clave_carpeta(&ruta);
+        let real = fuentes::clave_carpeta(&fs::canonicalize(&ruta).map_err(err)?);
+        let mut dentro = false;
+        for raiz in &self.raices {
+            let clave_raiz = fuentes::clave_carpeta(raiz);
+            let real_raiz = fs::canonicalize(raiz).ok().map(|r| fuentes::clave_carpeta(&r));
+            if clave == clave_raiz || real_raiz.as_ref() == Some(&real) {
+                return Err("No se puede excluir una raíz vigilada.".into());
+            }
+            if clave_raiz.starts_with(&clave) || real_raiz.as_ref().is_some_and(|r| r.starts_with(&real)) {
+                return Err("No se puede excluir una carpeta que contiene una raíz vigilada.".into());
+            }
+            dentro |= clave.starts_with(&clave_raiz) && real_raiz.is_some_and(|r| real.starts_with(r));
+        }
+        if !dentro {
+            return Err("La carpeta debe estar dentro de una raíz vigilada.".into());
+        }
+        if self.excluidas.iter().any(|p| fuentes::clave_carpeta(p) == clave) {
+            return Ok(());
+        }
+        let mut excluidas = self.excluidas.clone();
+        excluidas.push(ruta);
+        self.guardar_excluidas(datos, excluidas)
+    }
+
+    fn incluir(&mut self, datos: &Path, ruta: &Path) -> Result<(), String> {
+        let clave = fuentes::clave_carpeta(&std::path::absolute(ruta).map_err(err)?);
+        let mut excluidas = self.excluidas.clone();
+        excluidas.retain(|p| fuentes::clave_carpeta(p) != clave);
+        self.guardar_excluidas(datos, excluidas)
+    }
+
+    fn guardar_excluidas(&mut self, datos: &Path, excluidas: Vec<PathBuf>) -> Result<(), String> {
+        if excluidas != self.excluidas {
+            fuentes::escribir_json(&datos.join(Self::EXCLUIDAS), &excluidas)?;
+            self.excluidas = excluidas;
+            self.version += 1;
+        }
+        Ok(())
+    }
+
+    fn quitar(&mut self, datos: &Path, ruta: &Path) -> Result<(), String> {
+        let clave = fuentes::clave_carpeta(ruta);
+        let mut raices = self.raices.clone();
+        raices.retain(|c| fuentes::clave_carpeta(c) != clave);
+        if raices == self.raices {
+            return Ok(());
+        }
+        let restantes: Vec<_> = raices.iter().map(|r| fuentes::clave_carpeta(r)).collect();
+        let mut excluidas = self.excluidas.clone();
+        excluidas.retain(|c| {
+            let cc = fuentes::clave_carpeta(c);
+            !cc.starts_with(&clave) || restantes.iter().any(|r| cc.starts_with(r))
+        });
+        let archivo = datos.join(Self::RAICES);
+        fuentes::escribir_json(&archivo, &raices)?;
+        if let Err(error) = self.guardar_excluidas(datos, excluidas) {
+            if let Err(reversion) = fuentes::escribir_json(&archivo, &self.raices) {
+                self.raices = raices;
+                self.version += 1;
+                return Err(format!("{error}. No se pudieron restaurar las raíces: {reversion}"));
+            }
+            return Err(error);
+        }
+        self.raices = raices;
+        self.version += 1;
+        Ok(())
+    }
+}
+
+fn cambio_vigilado(evento: &notify::Event, exclusiones: &[PathBuf]) -> bool {
+    evento.paths.iter().any(|p| {
+        (fuentes::es_fuente(p) || p.extension().is_none()) && !fuentes::en_subarbol(p, exclusiones)
+    })
 }
 
 fn vigilar(app: &AppHandle) {
     use notify::Watcher;
     let estado = app.state::<Estado>();
+    let carpetas = estado.carpetas.lock().unwrap().clone();
+    if !estado.vigilante.lock().unwrap().necesita(carpetas.version) {
+        return;
+    }
+    let exclusiones: Vec<_> = carpetas.excluidas.iter().map(|p| fuentes::clave_carpeta(p)).collect();
     let (tx, rx) = mpsc::channel::<()>();
     let w = notify::recommended_watcher(move |ev: notify::Result<notify::Event>| {
         if let Ok(ev) = ev {
-            if ev.paths.iter().any(|p| fuentes::es_fuente(p) || p.extension().is_none()) {
+            if cambio_vigilado(&ev, &exclusiones) {
                 let _ = tx.send(());
             }
         }
     });
     let Ok(mut w) = w else { return };
-    for c in estado.carpetas.lock().unwrap().iter() {
+    for c in &carpetas.raices {
         let _ = w.watch(c, notify::RecursiveMode::Recursive);
     }
-    *estado.vigilante.lock().unwrap() = Some(w);
+    if !estado.vigilante.lock().unwrap().instalar(carpetas.version, w) {
+        return;
+    }
     let app = app.clone();
     std::thread::spawn(move || {
         // Agrupa los cambios seguidos (copiar diez archivos = un aviso).
@@ -519,11 +681,8 @@ struct Carpeta {
     nombre: String,
 }
 
-fn lista_carpetas(estado: &Estado) -> Vec<Carpeta> {
-    estado
-        .carpetas
-        .lock()
-        .unwrap()
+fn lista_carpetas(rutas: &[PathBuf]) -> Vec<Carpeta> {
+    rutas
         .iter()
         .map(|p| {
             let comps: Vec<String> = p.components().rev().take(2).map(|c| c.as_os_str().to_string_lossy().to_lowercase()).collect();
@@ -535,7 +694,37 @@ fn lista_carpetas(estado: &Estado) -> Vec<Carpeta> {
 
 #[tauri::command]
 fn carpetas(estado: State<Estado>) -> Vec<Carpeta> {
-    lista_carpetas(&estado)
+    lista_carpetas(&estado.carpetas.lock().unwrap().raices)
+}
+
+#[tauri::command]
+fn carpetas_excluidas(estado: State<Estado>) -> Vec<Carpeta> {
+    lista_carpetas(&estado.carpetas.lock().unwrap().excluidas)
+}
+
+#[tauri::command]
+async fn excluir_carpeta(app: AppHandle, ruta: String) -> Result<Vec<Carpeta>, String> {
+    cambiar_exclusion(app, ruta, CarpetasVigiladas::excluir).await
+}
+
+#[tauri::command]
+async fn incluir_carpeta(app: AppHandle, ruta: String) -> Result<Vec<Carpeta>, String> {
+    cambiar_exclusion(app, ruta, CarpetasVigiladas::incluir).await
+}
+
+async fn cambiar_exclusion(
+    app: AppHandle,
+    ruta: String,
+    cambiar: fn(&mut CarpetasVigiladas, &Path, &Path) -> Result<(), String>,
+) -> Result<Vec<Carpeta>, String> {
+    fondo(move || {
+        let estado = app.state::<Estado>();
+        cambiar(&mut estado.carpetas.lock().unwrap(), &estado.ent.datos, Path::new(&ruta))?;
+        vigilar(&app);
+        estado.refrescar();
+        Ok(carpetas_excluidas(estado))
+    })
+    .await
 }
 
 #[tauri::command]
@@ -543,17 +732,14 @@ async fn anadir_carpeta(app: AppHandle) -> Result<Option<Vec<Carpeta>>, String> 
     use tauri_plugin_dialog::DialogExt;
     let Some(elegida) = app.dialog().file().blocking_pick_folder() else { return Ok(None) };
     let ruta = elegida.into_path().map_err(err)?;
-    let estado = app.state::<Estado>();
-    {
-        let mut c = estado.carpetas.lock().unwrap();
-        if !c.iter().any(|x| fuentes::clave_ruta(x) == fuentes::clave_ruta(&ruta)) {
-            c.push(ruta.clone());
-        }
-    }
-    let _ = app.asset_protocol_scope().allow_directory(&ruta, true);
-    guardar_carpetas(&estado);
-    vigilar(&app);
-    Ok(Some(lista_carpetas(&estado)))
+    fondo(move || {
+        let estado = app.state::<Estado>();
+        estado.carpetas.lock().unwrap().anadir(&estado.ent.datos, &ruta)?;
+        let _ = app.asset_protocol_scope().allow_directory(&ruta, true);
+        vigilar(&app);
+        Ok(Some(carpetas(estado)))
+    })
+    .await
 }
 
 /// En segundo plano: si aún se están leyendo las fuentes de una carpeta grande,
@@ -562,12 +748,12 @@ async fn anadir_carpeta(app: AppHandle) -> Result<Option<Vec<Carpeta>>, String> 
 async fn quitar_carpeta(app: AppHandle, ruta: String) -> Result<Vec<Carpeta>, String> {
     fondo(move || {
         let estado = app.state::<Estado>();
-        estado.carpetas.lock().unwrap().retain(|c| fuentes::clave_ruta(c) != fuentes::clave_ruta(Path::new(&ruta)));
-        guardar_carpetas(&estado);
+        let resultado = estado.carpetas.lock().unwrap().quitar(&estado.ent.datos, Path::new(&ruta));
         vigilar(&app);
         // Descarga las de esa carpeta (refrescar ya no las ve).
         let _ = estado.refrescar();
-        Ok(lista_carpetas(&estado))
+        resultado?;
+        Ok(carpetas(estado))
     })
     .await
 }
@@ -764,6 +950,9 @@ pub fn run() {
             caracteres,
             fuente_bytes,
             carpetas,
+            carpetas_excluidas,
+            excluir_carpeta,
+            incluir_carpeta,
             anadir_carpeta,
             quitar_carpeta,
             google_catalogo,
@@ -794,13 +983,7 @@ pub fn run() {
             }
             let ent = Entorno::real(datos.clone());
             let cache = Cache::cargar(&datos.join("fonts-cache.json"));
-            let carpetas: Vec<PathBuf> = fs::read(datos.join("carpetas.json"))
-                .ok()
-                .and_then(|b| serde_json::from_slice::<Vec<String>>(&b).ok())
-                .unwrap_or_default()
-                .into_iter()
-                .map(PathBuf::from)
-                .collect();
+            let carpetas = CarpetasVigiladas::cargar(&datos);
 
             // Vistas previas de las que no están instaladas ahora (desactivadas,
             // de carpetas, recién instaladas): se cargan desde su archivo.
@@ -808,7 +991,7 @@ pub fn run() {
             for d in [ent.desactivadas(), ent.respaldo(), ent.fuentes_usuario.clone(), ent.fuentes_sistema.clone()] {
                 let _ = alcance.allow_directory(d, true);
             }
-            for c in &carpetas {
+            for c in &carpetas.raices {
                 let _ = alcance.allow_directory(c, true);
             }
 
@@ -957,5 +1140,263 @@ mod pruebas_archivos {
             assert_eq!(fs::read(&rutas[0]).unwrap(), fuente);
             assert_eq!(escritas, bytes);
         }
+    }
+}
+
+#[cfg(test)]
+mod pruebas_exclusiones {
+    use super::*;
+
+    fn fixtures() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")
+    }
+
+    fn entorno_de_prueba(tmp: &Path) -> Entorno {
+        Entorno {
+            fuentes_sistema: tmp.join("sistema"),
+            fuentes_usuario: tmp.join("usuario"),
+            clave_sistema: r"Software\tuna-fonts-pruebas\no-existe".into(),
+            clave_usuario: r"Software\tuna-fonts-pruebas\no-existe".into(),
+            datos: tmp.join("datos"),
+            tocar_windows: false,
+            de_windows: |_| true,
+            de_programas: HashSet::new(),
+        }
+    }
+
+    fn estado_de_prueba(tmp: &Path, carpetas: CarpetasVigiladas) -> Estado {
+        Estado {
+            ent: entorno_de_prueba(tmp),
+            cache: Mutex::default(),
+            carpetas: Mutex::new(carpetas),
+            cargadas: Mutex::default(),
+            apagadas: Mutex::default(),
+            carpetas_apagadas: Default::default(),
+            vigilante: Mutex::default(),
+        }
+    }
+
+    #[test]
+    fn excluir_una_rama_omite_sus_fuentes_y_respeta_carpetas_hermanas() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ent = entorno_de_prueba(tmp.path());
+        let raiz = tmp.path().join("vigilada");
+        let excluida = raiz.join("archivo");
+        let hermana = raiz.join("archivo-nuevo");
+        let profunda = excluida.join("uno").join("dos");
+        let fixture = fixtures().join("GochiHand-Regular.ttf");
+        for dir in [&excluida, &profunda, &hermana] {
+            fs::create_dir_all(dir).unwrap();
+            fs::copy(&fixture, dir.join("Gochi.ttf")).unwrap();
+        }
+        let raices = [raiz];
+        let rutas = |excluidas: &[PathBuf]| -> HashSet<PathBuf> {
+            fuentes::entradas_con_exclusiones(&ent, &raices, excluidas)
+                .into_iter()
+                .map(|e| e.ruta)
+                .collect()
+        };
+        assert_eq!(
+            rutas(&[]),
+            HashSet::from([excluida.join("Gochi.ttf"), profunda.join("Gochi.ttf"), hermana.join("Gochi.ttf")])
+        );
+        assert_eq!(
+            rutas(&[profunda]),
+            HashSet::from([excluida.join("Gochi.ttf"), hermana.join("Gochi.ttf")])
+        );
+        assert_eq!(rutas(&[excluida]), HashSet::from([hermana.join("Gochi.ttf")]));
+    }
+
+    #[test]
+    fn excluir_requiere_un_directorio_existente_dentro_de_una_raiz() {
+        let tmp = tempfile::tempdir().unwrap();
+        let raiz = tmp.path().join("fuentes");
+        let subraiz = raiz.join("subraiz");
+        let fuera = tmp.path().join("fuentes-extra");
+        fs::create_dir_all(&subraiz).unwrap();
+        fs::create_dir(&fuera).unwrap();
+        let archivo = raiz.join("fuente.ttf");
+        fs::write(&archivo, b"").unwrap();
+        let mut carpetas = CarpetasVigiladas {
+            raices: vec![raiz.clone(), subraiz.clone()],
+            excluidas: vec![],
+            ..Default::default()
+        };
+        let datos = tmp.path().join("datos");
+        let relativa = PathBuf::from("relativa");
+        for ruta in [
+            &raiz,
+            &subraiz,
+            &fuera,
+            &raiz.join("no-existe"),
+            &raiz.join("..").join("fuentes-extra"),
+            &archivo,
+            &relativa,
+        ] {
+            assert!(carpetas.excluir(&datos, ruta).is_err(), "{ruta:?}");
+        }
+        assert!(!datos.join(CarpetasVigiladas::EXCLUIDAS).exists());
+    }
+
+    #[test]
+    fn las_exclusiones_persisten_y_al_incluir_vuelven_las_fuentes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let raiz = tmp.path().join("vigilada");
+        let padre = raiz.join("archivo");
+        let hija = padre.join("subcarpeta");
+        fs::create_dir_all(&hija).unwrap();
+        let ruta = hija.join("Gochi.ttf");
+        fs::copy(fixtures().join("GochiHand-Regular.ttf"), &ruta).unwrap();
+        let datos = entorno_de_prueba(tmp.path()).datos;
+        fuentes::escribir_json(&datos.join(CarpetasVigiladas::RAICES), &vec![raiz]).unwrap();
+        let mut carpetas = CarpetasVigiladas::cargar(&datos);
+        assert!(carpetas.excluidas.is_empty());
+        carpetas.excluir(&datos, &padre).unwrap();
+        carpetas.excluir(&datos, &padre.join(".")).unwrap();
+        carpetas.excluir(&datos, &hija).unwrap();
+        let guardadas: Vec<String> = serde_json::from_slice(
+            &fs::read(datos.join(CarpetasVigiladas::EXCLUIDAS)).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(guardadas, [padre.to_str().unwrap(), hija.to_str().unwrap()]);
+        let estado = estado_de_prueba(tmp.path(), CarpetasVigiladas::cargar(&datos));
+        assert_eq!(estado.carpetas.lock().unwrap().excluidas, [padre.clone(), hija.clone()]);
+        assert!(estado.refrescar().0.is_empty());
+        estado.carpetas.lock().unwrap().incluir(&datos, &padre).unwrap();
+        assert!(estado.refrescar().0.is_empty());
+        estado.carpetas.lock().unwrap().incluir(&datos, &hija).unwrap();
+        let familias = estado.refrescar().0;
+        assert_eq!(familias.len(), 1);
+        assert_eq!(familias[0].archivos, [ruta.to_str().unwrap()]);
+        assert!(CarpetasVigiladas::cargar(&datos).excluidas.is_empty());
+    }
+
+    #[test]
+    fn quitar_una_raiz_limpia_solo_sus_exclusiones() {
+        let tmp = tempfile::tempdir().unwrap();
+        let raiz = tmp.path().join("raiz");
+        let vecina = tmp.path().join("raiz-vecina");
+        let subraiz = raiz.join("subraiz");
+        let rama = raiz.join("rama");
+        let rama_subraiz = subraiz.join("rama");
+        let otra = vecina.join("rama");
+        for dir in [&rama, &rama_subraiz, &otra] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        let datos = tmp.path().join("datos");
+        let mut carpetas = CarpetasVigiladas {
+            raices: vec![raiz.clone(), subraiz.clone(), vecina.clone()],
+            excluidas: vec![],
+            ..Default::default()
+        };
+        carpetas.excluir(&datos, &rama).unwrap();
+        carpetas.excluir(&datos, &rama_subraiz).unwrap();
+        carpetas.excluir(&datos, &otra).unwrap();
+        carpetas.quitar(&datos, &raiz).unwrap();
+        let leidas = CarpetasVigiladas::cargar(&datos);
+        assert_eq!(leidas.raices, [subraiz, vecina]);
+        assert_eq!(leidas.excluidas, [rama_subraiz, otra]);
+    }
+
+    #[test]
+    fn el_vigilante_ignora_cambios_internos_y_detecta_rutas_fuera_de_la_rama() {
+        let exclusiones = [fuentes::clave_carpeta(Path::new(r"C:\Fonts\Archive"))];
+        let internos = notify::Event::new(notify::EventKind::Any)
+            .add_path(PathBuf::from(r"c:\fonts\ARCHIVE\sub\a.ttf"))
+            .add_path(PathBuf::from(r"\\?\C:\Fonts\Archive\b.otf"))
+            .add_path(PathBuf::from(r"C:\Fonts\Archive"))
+            .add_path(PathBuf::from(r"C:\Fonts\Archive\sub"))
+            .add_path(PathBuf::from(r"C:\Fonts\notas.txt"));
+        assert!(!cambio_vigilado(&internos, &exclusiones));
+        let traslado = internos.clone().add_path(PathBuf::from(r"C:\Fonts\Archive-new\a.ttf"));
+        assert!(cambio_vigilado(&traslado, &exclusiones));
+        let nueva_carpeta = internos.add_path(PathBuf::from(r"C:\Fonts\Archive-new\sub"));
+        assert!(cambio_vigilado(&nueva_carpeta, &exclusiones));
+    }
+
+    #[test]
+    fn anadir_raiz_rechaza_rutas_excluidas_o_bajo_una_exclusion() {
+        let tmp = tempfile::tempdir().unwrap();
+        let raiz = tmp.path().join("fuentes");
+        let excluida = raiz.join("archivo");
+        let nieta = excluida.join("sub");
+        let hermana = raiz.join("archivo-nuevo");
+        for dir in [&nieta, &hermana] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        let datos = tmp.path().join("datos");
+        let mut carpetas = CarpetasVigiladas::default();
+        carpetas.anadir(&datos, &raiz).unwrap();
+        carpetas.excluir(&datos, &excluida).unwrap();
+        let version_antes = carpetas.version;
+
+        assert!(carpetas.anadir(&datos, &excluida).is_err());
+        assert!(carpetas.anadir(&datos, &nieta).is_err());
+        assert_eq!(carpetas.version, version_antes);
+
+        // Añadir la misma raíz es idempotente y no cambia la versión.
+        carpetas.anadir(&datos, &raiz).unwrap();
+        assert_eq!(carpetas.version, version_antes);
+
+        // Una carpeta hermana con el mismo prefijo textual sí se puede añadir.
+        carpetas.anadir(&datos, &hermana).unwrap();
+        assert!(carpetas.version > version_antes);
+        let leidas = CarpetasVigiladas::cargar(&datos);
+        assert_eq!(leidas.raices, [raiz, hermana]);
+        assert_eq!(leidas.excluidas, [excluida]);
+    }
+
+    #[test]
+    fn excluir_rechaza_ancestros_de_otra_raiz_vigilada() {
+        let tmp = tempfile::tempdir().unwrap();
+        let raiz = tmp.path().join("fuentes");
+        let rama_a = raiz.join("a");
+        let subraiz = rama_a.join("b");
+        let profunda = subraiz.join("c");
+        let otra = rama_a.join("otro");
+        let hermana = raiz.join("a-2");
+        for dir in [&profunda, &otra, &hermana] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        let datos = tmp.path().join("datos");
+        let mut carpetas = CarpetasVigiladas {
+            raices: vec![raiz.clone(), subraiz.clone()],
+            excluidas: vec![],
+            ..Default::default()
+        };
+
+        assert!(carpetas.excluir(&datos, &rama_a).is_err());
+        assert!(carpetas.excluir(&datos, &subraiz).is_err());
+        assert!(carpetas.excluidas.is_empty());
+
+        carpetas.excluir(&datos, &profunda).unwrap();
+        carpetas.excluir(&datos, &otra).unwrap();
+        carpetas.excluir(&datos, &hermana).unwrap();
+        assert_eq!(CarpetasVigiladas::cargar(&datos).excluidas, [profunda, otra, hermana]);
+    }
+
+    #[test]
+    fn el_vigilante_descarta_instantaneas_antiguas() {
+        let mut vigilante: EstadoVigilante<&'static str> = EstadoVigilante::default();
+        assert!(vigilante.necesita(0));
+        assert!(vigilante.instalar(0, "v0"));
+        assert_eq!(vigilante.activo, Some("v0"));
+
+        // Una instantánea más nueva (v2) gana antes de que acabe v1.
+        assert!(vigilante.necesita(2));
+        assert!(vigilante.instalar(2, "v2"));
+        assert_eq!(vigilante.activo, Some("v2"));
+
+        // La instantánea vieja (v1) y una repetida (v2) no sobrescriben v2.
+        assert!(!vigilante.necesita(1));
+        assert!(!vigilante.instalar(1, "v1"));
+        assert!(!vigilante.necesita(2));
+        assert!(!vigilante.instalar(2, "v2-dup"));
+        assert_eq!(vigilante.activo, Some("v2"));
+
+        // Una versión posterior (v3) sí reemplaza v2.
+        assert!(vigilante.necesita(3));
+        assert!(vigilante.instalar(3, "v3"));
+        assert_eq!(vigilante.activo, Some("v3"));
     }
 }
