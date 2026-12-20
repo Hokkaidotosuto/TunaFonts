@@ -631,9 +631,27 @@ fn es_portable_en(exe: &Path) -> bool {
     carpeta_portable_de(exe).is_some()
 }
 
-/// ¿Existe la carpeta y contiene al menos una entrada?
+/// Basta un archivo de estado o una carpeta de fuentes, aunque solo quede el respaldo.
+/// No cuentan los archivos ajenos a la app ni los temporales.
 fn carpeta_con_datos(dir: &Path) -> bool {
-    fs::read_dir(dir).ok().is_some_and(|mut entradas| entradas.next().is_some())
+    const ARCHIVOS: &[&str] = &[
+        AJUSTES,
+        BIBLIOTECA,
+        "carpetas.json",
+        "carpetas-marcas.json",
+        "fonts-cache.json",
+        "google-metadata.json",
+        "desactivadas.json",
+        "respaldo-sistema.json",
+        "de-windows.json",
+        "instaladas-por-app.json",
+        "version.txt",
+        "mostrar-al-abrir",
+    ];
+    const CARPETAS: &[&str] = &["desactivadas", "desinstaladas", "respaldo-sistema"];
+
+    ARCHIVOS.iter().any(|nombre| dir.join(nombre).is_file())
+        || CARPETAS.iter().any(|nombre| dir.join(nombre).is_dir())
 }
 
 /// Comprueba si se pueden crear y borrar archivos en `dir` sin tocar nada existente.
@@ -1130,7 +1148,7 @@ mod pruebas_portable {
         let dir_exe = tmp.path().join("portable");
         let app_data = tmp.path().join("appdata");
         fs::create_dir_all(&dir_exe).unwrap();
-        fs::create_dir_all(app_data.join("respaldo")).unwrap();
+        fs::create_dir_all(app_data.join("respaldo-sistema")).unwrap();
         let exe = dir_exe.join("tuna-fonts.exe");
         fs::write(&exe, b"").unwrap();
         fs::write(app_data.join(AJUSTES), r#"{"tema":"light","alCerrar":"bandeja"}"#).unwrap();
@@ -1142,6 +1160,54 @@ mod pruebas_portable {
         let leidos = leer_ajustes_en(&datos);
         assert_eq!(leidos["tema"].as_str(), Some("light"));
         assert_eq!(leidos["alCerrar"].as_str(), Some("bandeja"));
+    }
+
+    #[test]
+    fn portable_ignora_archivos_ajenos_al_conservar_appdata() {
+        let tmp = tempfile::tempdir().unwrap();
+        let exe = tmp.path().join("tuna-fonts.exe");
+        let local = tmp.path().join(CARPETA_DATOS_PORTABLE);
+        let app_data = tmp.path().join("appdata");
+        fs::create_dir(&local).unwrap();
+        fs::write(local.join("desktop.ini"), b"").unwrap();
+        fs::create_dir_all(app_data.join("respaldo-sistema")).unwrap();
+
+        assert_eq!(carpeta_datos_para(Some(&exe), &app_data), app_data);
+        assert_eq!(entradas_de(&local), vec!["desktop.ini"]);
+    }
+
+    #[test]
+    fn portable_nueva_ignora_archivos_ajenos_y_luego_conserva_sus_datos() {
+        let tmp = tempfile::tempdir().unwrap();
+        let exe = tmp.path().join("tuna-fonts.exe");
+        let local = tmp.path().join(CARPETA_DATOS_PORTABLE);
+        let app_data = tmp.path().join("appdata");
+        fs::create_dir(&app_data).unwrap();
+        fs::write(app_data.join("Thumbs.db"), b"").unwrap();
+        assert_eq!(carpeta_datos_para(Some(&exe), &app_data), local);
+
+        fs::write(local.join(".tuna-prueba-"), b"").unwrap();
+        fs::create_dir(local.join(CARPETA_DATOS_PORTABLE)).unwrap();
+        assert!(!carpeta_con_datos(&local));
+        assert_eq!(carpeta_datos_para(Some(&exe), &app_data), local);
+
+        fs::write(local.join(BIBLIOTECA), b"{}").unwrap();
+        fs::write(app_data.join(AJUSTES), b"{}").unwrap();
+        assert_eq!(carpeta_datos_para(Some(&exe), &app_data), local);
+    }
+
+    #[test]
+    fn reconoce_datos_parciales_por_separado() {
+        for nombre in [AJUSTES, BIBLIOTECA, "fonts-cache.json", "desactivadas.json", "respaldo-sistema.json"] {
+            let tmp = tempfile::tempdir().unwrap();
+            fs::write(tmp.path().join(nombre), b"{}").unwrap();
+            assert!(carpeta_con_datos(tmp.path()), "{nombre}");
+        }
+        for nombre in ["desactivadas", "desinstaladas", "respaldo-sistema"] {
+            let tmp = tempfile::tempdir().unwrap();
+            fs::create_dir(tmp.path().join(nombre)).unwrap();
+            assert!(carpeta_con_datos(tmp.path()), "{nombre}");
+        }
     }
 
     #[test]
