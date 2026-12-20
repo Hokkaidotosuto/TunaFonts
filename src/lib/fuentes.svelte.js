@@ -318,7 +318,7 @@ function demo(cmd, args) {
   ];
   if (cmd === "fuentes_guardadas") return Promise.resolve(lista);
   if (cmd === "fuentes_actualizar") return Promise.resolve({ familias: lista, leidas: 0 });
-  if (cmd === "carpetas") return Promise.resolve([]);
+  if (cmd === "carpetas" || cmd === "carpetas_excluidas") return Promise.resolve([]);
   if (cmd === "respaldadas") return Promise.resolve(0);
   if (cmd === "caracteres") return Promise.resolve([...Array(94)].map((_, i) => 33 + i));
   return Promise.reject("solo en la app");
