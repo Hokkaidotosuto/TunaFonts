@@ -153,10 +153,10 @@ pub struct Guardada {
     pub origen: Origen,
 }
 
-fn leer_json<T: for<'a> Deserialize<'a> + Default>(ruta: &Path) -> T {
+pub(crate) fn leer_json<T: for<'a> Deserialize<'a> + Default>(ruta: &Path) -> T {
     fs::read(ruta).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
 }
-fn escribir_json<T: Serialize>(ruta: &Path, v: &T) -> Result<(), String> {
+pub(crate) fn escribir_json<T: Serialize>(ruta: &Path, v: &T) -> Result<(), String> {
     if let Some(d) = ruta.parent() {
         fs::create_dir_all(d).map_err(|e| e.to_string())?;
     }
@@ -238,6 +238,25 @@ pub fn clave_ruta(r: &Path) -> String {
     r.to_string_lossy().to_lowercase()
 }
 
+/// Clave de una carpeta absoluta. Windows puede entregar la misma ruta con
+/// el prefijo de rutas extendidas, por ejemplo al resolver una carpeta.
+pub(crate) fn clave_carpeta(ruta: &Path) -> PathBuf {
+    let clave = clave_ruta(ruta);
+    if let Some(unc) = clave.strip_prefix(r"\\?\unc\") {
+        PathBuf::from(format!(r"\\{unc}"))
+    } else {
+        PathBuf::from(clave.strip_prefix(r"\\?\").unwrap_or(&clave))
+    }
+}
+
+pub(crate) fn en_subarbol(ruta: &Path, raices: &[PathBuf]) -> bool {
+    if raices.is_empty() {
+        return false;
+    }
+    let clave = clave_carpeta(ruta);
+    raices.iter().any(|raiz| clave.starts_with(raiz))
+}
+
 /// Un archivo de fuente con su sitio en el inventario.
 #[derive(Clone, Debug)]
 pub struct Entrada {
@@ -257,6 +276,14 @@ fn resolver(datos: &str, carpeta: &Path) -> PathBuf {
 /// Todos los archivos, sin leerlos: registro, carpetas de fuentes, lo que
 /// guarda la app y las carpetas vigiladas.
 pub fn entradas(ent: &Entorno, vigiladas: &[PathBuf]) -> Vec<Entrada> {
+    entradas_con_exclusiones(ent, vigiladas, &[])
+}
+
+pub(crate) fn entradas_con_exclusiones(
+    ent: &Entorno,
+    vigiladas: &[PathBuf],
+    excluidas: &[PathBuf],
+) -> Vec<Entrada> {
     let mut fuera: Vec<Entrada> = Vec::new();
     let mut vistas: HashSet<String> = HashSet::new();
     let app = de_la_app(ent);
@@ -305,8 +332,9 @@ pub fn entradas(ent: &Entorno, vigiladas: &[PathBuf]) -> Vec<Entrada> {
         }
     }
 
+    let exclusiones: Vec<_> = excluidas.iter().map(|p| clave_carpeta(p)).collect();
     for c in vigiladas {
-        for ruta in listar(c, true) {
+        for ruta in listar_filtrado(c, true, &exclusiones) {
             meter(Entrada { ruta, origen: Origen::Carpeta, activa: true, valor: None }, &mut fuera);
         }
     }
@@ -314,9 +342,16 @@ pub fn entradas(ent: &Entorno, vigiladas: &[PathBuf]) -> Vec<Entrada> {
 }
 
 pub fn listar(carpeta: &Path, recursivo: bool) -> Vec<PathBuf> {
+    listar_filtrado(carpeta, recursivo, &[])
+}
+
+fn listar_filtrado(carpeta: &Path, recursivo: bool, exclusiones: &[PathBuf]) -> Vec<PathBuf> {
     let mut fuera = Vec::new();
     let mut pendientes = vec![carpeta.to_path_buf()];
     while let Some(d) = pendientes.pop() {
+        if en_subarbol(&d, exclusiones) {
+            continue;
+        }
         let Ok(it) = fs::read_dir(&d) else { continue };
         for e in it.flatten() {
             let p = e.path();
