@@ -30,6 +30,7 @@
   import { descubrir, cargarCatalogo, pedirVistasPorTexto, precargar, instalarGoogle } from "./lib/descubrir.svelte.js";
   import { arrastre, empezarArrastre } from "./lib/arrastre.svelte.js";
   import { comboDe } from "./lib/atajos.js";
+  import { limpiarRuta, claveCarpeta, enSubarbol, enCarpeta as fuenteEnCarpeta, construirArbolCarpetas } from "./lib/carpetas.js";
 
   // ---- estado de la vista ----
   // instaladas | descubrir | favoritas | col:<id> | car:<ruta>
@@ -93,6 +94,8 @@
   let borrando = $state(null);
   let soltando = $state(false);
   let carpetas = $state([]);
+  let excluidas = $state([]);
+  let cambiandoCarpetas = $state(false);
   let leyendo = $state(null);
   let buscador = $state();
 
@@ -123,7 +126,7 @@
   // (en favoritas y colecciones sí: ahí las has puesto tú).
   const visible = (f) => ajustes.verBloqueadas || !bloqueada(f);
   // Por archivo, no por origen: si la familia también está instalada, cuenta como instalada.
-  const enCarpeta = (f, ruta) => f.archivos.some((a) => a.toLowerCase().startsWith(ruta.toLowerCase() + "\\"));
+  const enCarpeta = (f, ruta) => fuenteEnCarpeta(f, ruta, excluidas);
   const favs = $derived(new Set(biblioteca.favoritas));
 
   // ---- listas ----
@@ -225,48 +228,8 @@
   const cuentas = $derived({ instaladas: instaladas.length, descubrir: cuentaGoogle, favoritas: biblioteca.favoritas.length });
   // Árbol de cada carpeta vigilada con sus subcarpetas: cuántas familias hay en
   // cada rama y si sus archivos están todos activos, algunos o ninguno.
-  const sinBarra = (r) => r.replace(/\\+$/, "");
-  const arbolCarpetas = $derived.by(() => {
-    const nuevo = (ruta, nombre) => ({ ruta, nombre, hijos: new Map(), fams: new Set(), total: 0, activos: 0 });
-    const raices = carpetas.map((c) => ({ ...nuevo(sinBarra(c.ruta), c.nombre), prefijo: sinBarra(c.ruta).toLowerCase() + "\\" }));
-    for (const f of fuentes.lista) {
-      const apagados = new Set((f.apagados ?? []).map((a) => a.toLowerCase()));
-      for (const a of f.archivos) {
-        const al = a.toLowerCase();
-        const r = raices.find((x) => al.startsWith(x.prefijo));
-        if (!r) continue;
-        const on = !apagados.has(al);
-        const contar = (n) => {
-          n.fams.add(f.nombre);
-          n.total++;
-          if (on) n.activos++;
-        };
-        contar(r);
-        const trozos = a.slice(r.prefijo.length).split("\\");
-        trozos.pop(); // el nombre del archivo
-        let n = r;
-        for (const trozo of trozos) {
-          const k = trozo.toLowerCase();
-          if (!n.hijos.has(k)) n.hijos.set(k, nuevo(n.ruta + "\\" + trozo, trozo));
-          n = n.hijos.get(k);
-          contar(n);
-        }
-      }
-    }
-    const orden = (a, b) => a.nombre.localeCompare(b.nombre, undefined, { numeric: true, sensitivity: "base" });
-    const cerrar = (n, nivel) => ({
-      ruta: n.ruta,
-      nombre: n.nombre,
-      nivel,
-      cuenta: n.fams.size,
-      total: n.total,
-      activos: n.activos,
-      estado: !n.total ? "vacia" : n.activos === n.total ? "todo" : n.activos ? "parte" : "nada",
-      hijos: [...n.hijos.values()].sort(orden).map((h) => cerrar(h, nivel + 1)),
-    });
-    return raices.map((r) => cerrar(r, 0));
-  });
-  const carpetaRaiz = $derived(carpeta ? carpetas.find((c) => sinBarra(c.ruta).toLowerCase() === sinBarra(carpeta).toLowerCase()) : null);
+  const arbolCarpetas = $derived(construirArbolCarpetas(carpetas, fuentes.lista, excluidas));
+  const carpetaRaiz = $derived(carpeta ? carpetas.find((c) => claveCarpeta(c.ruta) === claveCarpeta(carpeta)) : null);
   function abrirCarpeta(ruta) {
     const a = { ...ajustes.carpetasAbiertas };
     if (a[ruta]) delete a[ruta];
@@ -300,7 +263,7 @@
               : coleccion
                 ? coleccion.nombre
                 : carpeta
-                  ? (carpetaRaiz?.nombre ?? sinBarra(carpeta).split("\\").pop())
+                  ? (carpetaRaiz?.nombre ?? limpiarRuta(carpeta).split("\\").pop())
                   : t("sec.instaladas"),
   );
   const vistaNormal = $derived(!detalleF && !comparadas.length);
@@ -417,29 +380,65 @@
   }
 
   async function anadirCarpeta() {
-    if (!enTauri) return;
-    const l = await llamar("anadir_carpeta");
-    if (!l) return;
-    const nueva = l.find((c) => !carpetas.some((x) => x.ruta === c.ruta));
-    carpetas = l;
-    if (nueva) irA("car:" + nueva.ruta);
-    // Una carpeta con miles de fuentes tarda en leerse: mientras, se dice.
-    leyendo = nueva?.ruta ?? null;
+    if (!enTauri || cambiandoCarpetas) return;
+    cambiandoCarpetas = true;
     try {
-      await actualizarFuentes();
+      const l = await llamar("anadir_carpeta");
+      if (!l) return;
+      const nueva = l.find((c) => !carpetas.some((x) => claveCarpeta(x.ruta) === claveCarpeta(c.ruta)));
+      carpetas = l;
+      excluidas = await llamar("carpetas_excluidas");
+      if (nueva) irA("car:" + nueva.ruta);
+      // Una carpeta con miles de fuentes tarda en leerse: mientras, se dice.
+      leyendo = nueva?.ruta ?? null;
+      try {
+        await actualizarFuentes();
+      } finally {
+        leyendo = null;
+      }
+      avisar("ok", t("ok.carpeta"), t("ok.carpetaTexto"));
+    } catch (e) {
+      avisar("err", t("err.una"), String(e));
     } finally {
-      leyendo = null;
+      cambiandoCarpetas = false;
     }
-    avisar("ok", t("ok.carpeta"), t("ok.carpetaTexto"));
   }
 
   async function quitarCarpeta() {
-    if (!carpeta) return;
-    carpetas = await llamar("quitar_carpeta", { ruta: carpeta });
-    await actualizarFuentes();
-    irA("instaladas");
-    avisar("ok", t("ok.carpetaQuitada"), t("ok.carpetaQuitadaTexto"));
+    if (!carpeta || cambiandoCarpetas) return;
+    cambiandoCarpetas = true;
+    try {
+      carpetas = await llamar("quitar_carpeta", { ruta: carpetaRaiz?.ruta ?? carpeta });
+      excluidas = await llamar("carpetas_excluidas");
+      await actualizarFuentes();
+      irA("instaladas");
+      avisar("ok", t("ok.carpetaQuitada"), t("ok.carpetaQuitadaTexto"));
+    } catch (e) {
+      avisar("err", t("err.una"), String(e));
+    } finally {
+      cambiandoCarpetas = false;
+    }
   }
+
+  async function cambiarExclusion(ruta, excluir) {
+    if (cambiandoCarpetas) return;
+    cambiandoCarpetas = true;
+    try {
+      excluidas = await llamar(excluir ? "excluir_carpeta" : "incluir_carpeta", { ruta });
+      await actualizarFuentes();
+      if (excluir && carpeta && enSubarbol(carpeta, [ruta])) {
+        irA("instaladas");
+      }
+      avisar("ok", t(excluir ? "ok.excluida" : "ok.incluida"), t(excluir ? "ok.excluidaTexto" : "ok.incluidaTexto"));
+    } catch (e) {
+      avisar("err", t("err.una"), String(e));
+    } finally {
+      cambiandoCarpetas = false;
+    }
+  }
+
+  const excluirCarpeta = (ruta) => cambiarExclusion(ruta, true);
+  const incluirCarpeta = (ruta) => cambiarExclusion(ruta, false);
 
   // Mayús+clic marca todo el tramo entre la última fila tocada y esta.
   let ultimaSel = null;
@@ -536,6 +535,7 @@
     iniciarFuentes();
     precargar(muestraDe);
     llamar("carpetas").then((l) => (carpetas = l));
+    llamar("carpetas_excluidas").then((l) => (excluidas = l));
     if (!enTauri) return;
     // Lo que se pide desde el menú de la bandeja (la ventana ya está a la vista).
     let quitarBandeja;
@@ -685,6 +685,10 @@
     onrasgo={(r) => ((rasgo = r), (detalle = null), (comparar = []))}
     colecciones={biblioteca.colecciones}
     carpetas={arbolCarpetas}
+    {excluidas}
+    {cambiandoCarpetas}
+    onexcluir={excluirCarpeta}
+    onincluir={incluirCarpeta}
     abiertas={ajustes.carpetasAbiertas}
     plegados={ajustes.gruposPlegados}
     verCategorias={ajustes.verCategorias}
@@ -795,8 +799,8 @@
       <div class="aviso-carpeta">
         <Folder size={16} strokeWidth={1.9} />
         <span>{t("folderInfo")}</span>
-        <button type="button" class="pild blanca" onclick={anadirCarpeta}>{t("addAnother")}</button>
-        {#if carpetaRaiz}<button type="button" class="pild clara" onclick={quitarCarpeta}>{t("stopWatching")}</button>{/if}
+        <button type="button" class="pild blanca" disabled={cambiandoCarpetas} onclick={anadirCarpeta}>{t("addAnother")}</button>
+        {#if carpetaRaiz}<button type="button" class="pild clara" disabled={cambiandoCarpetas} onclick={quitarCarpeta}>{t("stopWatching")}</button>{/if}
       </div>
     {/if}
 
