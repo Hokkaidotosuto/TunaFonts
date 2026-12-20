@@ -618,19 +618,69 @@ async fn google_instalar(app: AppHandle, familia: String) -> Result<Salida, Stri
 
 // ---- actualizaciones y enlaces ----
 
-/// Carpeta del ejecutable si esta copia es portable (la instalada tiene su desinstalador al lado).
+/// Subcarpeta junto al ejecutable donde las copias portables nuevas guardan sus datos.
+const CARPETA_DATOS_PORTABLE: &str = "tuna-fonts-data";
+
+/// Carpeta de datos junto al ejecutable si esta copia es portable (la instalada tiene su desinstalador al lado).
 fn carpeta_portable_de(exe: &Path) -> Option<PathBuf> {
     let dir = exe.parent()?;
-    (!dir.join("uninstall.exe").is_file()).then(|| dir.to_path_buf())
+    (!dir.join("uninstall.exe").is_file()).then(|| dir.join(CARPETA_DATOS_PORTABLE))
 }
 
 fn es_portable_en(exe: &Path) -> bool {
     carpeta_portable_de(exe).is_some()
 }
 
-/// Carpeta de datos de la app: junto al ejecutable en la portable, o `app_data_dir` en la instalada.
+/// ¿Existe la carpeta y contiene al menos una entrada?
+fn carpeta_con_datos(dir: &Path) -> bool {
+    fs::read_dir(dir).ok().is_some_and(|mut entradas| entradas.next().is_some())
+}
+
+/// Comprueba si se pueden crear y borrar archivos en `dir` sin tocar nada existente.
+fn es_escribible(dir: &Path) -> bool {
+    match tempfile::Builder::new().prefix(".tuna-prueba-").tempfile_in(dir) {
+        Ok(archivo) => archivo.close().is_ok(),
+        Err(_) => false,
+    }
+}
+
+/// Crea `dir` si falta y comprueba que se puede escribir en ella.
+/// Si la creó aquí pero la prueba falla, retira la carpeta vacía recién creada.
+fn preparar_carpeta_escribible(dir: &Path) -> bool {
+    let creada = match fs::create_dir(dir) {
+        Ok(()) => true,
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && dir.is_dir() => false,
+        Err(_) => return false,
+    };
+    if es_escribible(dir) {
+        return true;
+    }
+    if creada {
+        let _ = fs::remove_dir(dir);
+    }
+    false
+}
+
+/// Carpeta de datos de la app:
+/// - instalada (o sin ejecutable): siempre `app_data_dir`.
+/// - portable: usa `<exe_dir>\tuna-fonts-data` si ya tiene datos y es escribible;
+///   si no, conserva `app_data_dir` cuando ya tiene datos (copias anteriores);
+///   si es nueva, crea y prueba `<exe_dir>\tuna-fonts-data` y cae a `app_data_dir` si no se puede escribir.
 fn carpeta_datos_para(exe: Option<&Path>, app_data_dir: &Path) -> PathBuf {
-    exe.and_then(carpeta_portable_de).unwrap_or_else(|| app_data_dir.to_path_buf())
+    let Some(local) = exe.and_then(carpeta_portable_de) else {
+        return app_data_dir.to_path_buf();
+    };
+    if carpeta_con_datos(&local) {
+        return if es_escribible(&local) { local } else { app_data_dir.to_path_buf() };
+    }
+    if carpeta_con_datos(app_data_dir) {
+        return app_data_dir.to_path_buf();
+    }
+    if preparar_carpeta_escribible(&local) {
+        local
+    } else {
+        app_data_dir.to_path_buf()
+    }
 }
 
 fn ruta_archivo_datos(datos: &Path, nombre: &str) -> PathBuf {
@@ -998,6 +1048,15 @@ mod pruebas_archivos {
 mod pruebas_portable {
     use super::*;
 
+    fn entradas_de(dir: &Path) -> Vec<String> {
+        let mut nombres: Vec<String> = fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        nombres.sort();
+        nombres
+    }
+
     #[test]
     fn instalada_con_uninstall_usa_app_data_dir() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1012,12 +1071,19 @@ mod pruebas_portable {
         assert_eq!(carpeta_portable_de(&exe), None);
         let datos = carpeta_datos_para(Some(&exe), &app_data);
         assert_eq!(datos, app_data);
+        assert!(!dir_exe.join(CARPETA_DATOS_PORTABLE).exists());
         assert_eq!(ruta_archivo_datos(&datos, AJUSTES), app_data.join(AJUSTES));
         assert_eq!(ruta_archivo_datos(&datos, BIBLIOTECA), app_data.join(BIBLIOTECA));
+
+        // Incluso si existiera una carpeta portable con datos al lado, la instalada sigue en AppData.
+        let local = dir_exe.join(CARPETA_DATOS_PORTABLE);
+        fs::create_dir_all(&local).unwrap();
+        fs::write(local.join(AJUSTES), r#"{"tema":"dark"}"#).unwrap();
+        assert_eq!(carpeta_datos_para(Some(&exe), &app_data), app_data);
     }
 
     #[test]
-    fn portable_sin_uninstall_usa_carpeta_del_exe() {
+    fn portable_nueva_usa_subcarpeta_local_con_rutas_absolutas_y_sin_residuos() {
         let tmp = tempfile::tempdir().unwrap();
         let dir_exe = tmp.path().join("portable");
         let app_data = tmp.path().join("appdata");
@@ -1025,12 +1091,132 @@ mod pruebas_portable {
         let exe = dir_exe.join("tuna-fonts.exe");
         fs::write(&exe, b"").unwrap();
 
+        let local = dir_exe.join(CARPETA_DATOS_PORTABLE);
         assert!(es_portable_en(&exe));
-        assert_eq!(carpeta_portable_de(&exe).as_deref(), Some(dir_exe.as_path()));
+        assert_eq!(carpeta_portable_de(&exe).as_deref(), Some(local.as_path()));
+
         let datos = carpeta_datos_para(Some(&exe), &app_data);
-        assert_eq!(datos, dir_exe);
-        assert_eq!(ruta_archivo_datos(&datos, AJUSTES), dir_exe.join(AJUSTES));
-        assert_eq!(ruta_archivo_datos(&datos, BIBLIOTECA), dir_exe.join(BIBLIOTECA));
+        assert_eq!(datos, local);
+        assert!(local.is_dir());
+        assert!(entradas_de(&local).is_empty(), "la prueba de escritura no debe dejar archivos");
+
+        let ruta_ajustes = ruta_archivo_datos(&datos, AJUSTES);
+        let ruta_biblioteca = ruta_archivo_datos(&datos, BIBLIOTECA);
+        assert!(ruta_ajustes.is_absolute());
+        assert!(ruta_biblioteca.is_absolute());
+        assert_eq!(ruta_ajustes, local.join(AJUSTES));
+        assert_eq!(ruta_biblioteca, local.join(BIBLIOTECA));
+        // Al resolverla sobre AppData (como hace tauri-plugin-store con PathBuf::push),
+        // la ruta absoluta se conserva intacta.
+        assert_eq!(app_data.join(&ruta_ajustes), local.join(AJUSTES));
+        assert_eq!(app_data.join(&ruta_biblioteca), local.join(BIBLIOTECA));
+
+        fs::write(&ruta_ajustes, r#"{"tema":"dark","alCerrar":"salir"}"#).unwrap();
+        let leidos = leer_ajustes_en(&datos);
+        assert_eq!(leidos["tema"].as_str(), Some("dark"));
+        assert_eq!(leidos["alCerrar"].as_str(), Some("salir"));
+
+        // Archivo ausente o inválido: objeto vacío.
+        let vacia = tmp.path().join("vacia");
+        assert_eq!(leer_ajustes_en(&vacia), json!({}));
+        fs::create_dir_all(&vacia).unwrap();
+        fs::write(vacia.join(AJUSTES), "[]").unwrap();
+        assert_eq!(leer_ajustes_en(&vacia), json!({}));
+    }
+
+    #[test]
+    fn portable_conserva_appdata_existente_sin_crear_carpeta_local() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir_exe = tmp.path().join("portable");
+        let app_data = tmp.path().join("appdata");
+        fs::create_dir_all(&dir_exe).unwrap();
+        fs::create_dir_all(app_data.join("respaldo")).unwrap();
+        let exe = dir_exe.join("tuna-fonts.exe");
+        fs::write(&exe, b"").unwrap();
+        fs::write(app_data.join(AJUSTES), r#"{"tema":"light","alCerrar":"bandeja"}"#).unwrap();
+
+        let local = dir_exe.join(CARPETA_DATOS_PORTABLE);
+        let datos = carpeta_datos_para(Some(&exe), &app_data);
+        assert_eq!(datos, app_data);
+        assert!(!local.exists(), "no debe crear la carpeta local al conservar AppData");
+        let leidos = leer_ajustes_en(&datos);
+        assert_eq!(leidos["tema"].as_str(), Some("light"));
+        assert_eq!(leidos["alCerrar"].as_str(), Some("bandeja"));
+    }
+
+    #[test]
+    fn portable_con_datos_locales_los_mantiene_aunque_appdata_tambien_tenga_datos() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir_exe = tmp.path().join("portable");
+        let app_data = tmp.path().join("appdata");
+        let local = dir_exe.join(CARPETA_DATOS_PORTABLE);
+        fs::create_dir_all(&local).unwrap();
+        fs::create_dir_all(&app_data).unwrap();
+        let exe = dir_exe.join("tuna-fonts.exe");
+        fs::write(&exe, b"").unwrap();
+        fs::write(local.join(AJUSTES), r#"{"tema":"dark","alCerrar":"salir"}"#).unwrap();
+        fs::write(local.join(".tuna-prueba-"), b"intacto").unwrap();
+        fs::write(app_data.join(AJUSTES), r#"{"tema":"light","alCerrar":"bandeja"}"#).unwrap();
+
+        let datos = carpeta_datos_para(Some(&exe), &app_data);
+        assert_eq!(datos, local);
+        assert_eq!(entradas_de(&local), vec![".tuna-prueba-", AJUSTES]);
+        assert_eq!(fs::read(local.join(".tuna-prueba-")).unwrap(), b"intacto");
+        let leidos = leer_ajustes_en(&datos);
+        assert_eq!(leidos["tema"].as_str(), Some("dark"));
+        assert_eq!(leidos["alCerrar"].as_str(), Some("salir"));
+
+        // Al convertirse en instalada, pasa a usar AppData.
+        fs::write(dir_exe.join("uninstall.exe"), b"").unwrap();
+        let datos_instalada = carpeta_datos_para(Some(&exe), &app_data);
+        assert_eq!(datos_instalada, app_data);
+        let leidos_inst = leer_ajustes_en(&datos_instalada);
+        assert_eq!(leidos_inst["tema"].as_str(), Some("light"));
+        assert_eq!(leidos_inst["alCerrar"].as_str(), Some("bandeja"));
+    }
+
+    #[test]
+    fn appdata_vacia_cuenta_como_portable_nueva() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir_exe = tmp.path().join("portable");
+        let app_data = tmp.path().join("appdata");
+        fs::create_dir_all(&dir_exe).unwrap();
+        fs::create_dir_all(&app_data).unwrap();
+        let exe = dir_exe.join("tuna-fonts.exe");
+        fs::write(&exe, b"").unwrap();
+
+        let local = dir_exe.join(CARPETA_DATOS_PORTABLE);
+        let datos = carpeta_datos_para(Some(&exe), &app_data);
+        assert_eq!(datos, local);
+        assert!(local.is_dir());
+        assert!(entradas_de(&local).is_empty());
+
+        // Si la subcarpeta local ya existe pero está vacía, también se reutiliza sin fallo.
+        let datos_reutilizada = carpeta_datos_para(Some(&exe), &app_data);
+        assert_eq!(datos_reutilizada, local);
+        assert!(entradas_de(&local).is_empty());
+    }
+
+    #[test]
+    fn portable_cae_a_appdata_si_no_puede_crear_o_usar_carpeta_local() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir_exe = tmp.path().join("portable");
+        let app_data = tmp.path().join("appdata");
+        fs::create_dir_all(&dir_exe).unwrap();
+        let exe = dir_exe.join("tuna-fonts.exe");
+        fs::write(&exe, b"").unwrap();
+
+        // Un archivo normal con el nombre de la subcarpeta bloquea crearla y usarla,
+        // incluso si los tests corren con permisos elevados.
+        let bloqueo = dir_exe.join(CARPETA_DATOS_PORTABLE);
+        fs::write(&bloqueo, b"bloqueo").unwrap();
+
+        assert!(!es_escribible(&bloqueo));
+        assert!(!es_escribible(&tmp.path().join("no-existe")));
+        let datos = carpeta_datos_para(Some(&exe), &app_data);
+        assert_eq!(datos, app_data);
+        assert!(bloqueo.is_file());
+        assert_eq!(fs::read(&bloqueo).unwrap(), b"bloqueo");
     }
 
     #[test]
@@ -1042,7 +1228,7 @@ mod pruebas_portable {
         let exe = dir_exe.join("tuna-fonts.exe");
 
         assert!(es_portable_en(&exe));
-        assert_eq!(carpeta_datos_para(Some(&exe), &app_data), dir_exe);
+        assert_eq!(carpeta_datos_para(Some(&exe), &app_data), dir_exe.join(CARPETA_DATOS_PORTABLE));
     }
 
     #[test]
@@ -1050,42 +1236,5 @@ mod pruebas_portable {
         let tmp = tempfile::tempdir().unwrap();
         let app_data = tmp.path().join("appdata");
         assert_eq!(carpeta_datos_para(None, &app_data), app_data);
-    }
-
-    #[test]
-    fn ajustes_y_store_apuntan_a_la_misma_ruta_absoluta() {
-        let tmp = tempfile::tempdir().unwrap();
-        let dir_exe = tmp.path().join("portable");
-        let app_data = tmp.path().join("appdata");
-        fs::create_dir_all(&dir_exe).unwrap();
-        fs::create_dir_all(&app_data).unwrap();
-        let exe = dir_exe.join("tuna-fonts.exe");
-        fs::write(dir_exe.join(AJUSTES), r#"{"tema":"dark","alCerrar":"salir"}"#).unwrap();
-        fs::write(app_data.join(AJUSTES), r#"{"tema":"light","alCerrar":"bandeja"}"#).unwrap();
-
-        // Portable: ruta absoluta junto al .exe; al resolverla sobre AppData (como hace
-        // tauri-plugin-store con PathBuf::push), se conserva la ruta absoluta.
-        let datos_portable = carpeta_datos_para(Some(&exe), &app_data);
-        let ruta_store = ruta_archivo_datos(&datos_portable, AJUSTES);
-        assert!(ruta_store.is_absolute());
-        assert_eq!(app_data.join(&ruta_store), dir_exe.join(AJUSTES));
-        let leidos = leer_ajustes_en(&datos_portable);
-        assert_eq!(leidos["tema"].as_str(), Some("dark"));
-        assert_eq!(leidos["alCerrar"].as_str(), Some("salir"));
-
-        // Instalada: misma lógica, pero desde app_data_dir.
-        fs::write(dir_exe.join("uninstall.exe"), b"").unwrap();
-        let datos_instalada = carpeta_datos_para(Some(&exe), &app_data);
-        assert_eq!(ruta_archivo_datos(&datos_instalada, AJUSTES), app_data.join(AJUSTES));
-        let leidos_inst = leer_ajustes_en(&datos_instalada);
-        assert_eq!(leidos_inst["tema"].as_str(), Some("light"));
-        assert_eq!(leidos_inst["alCerrar"].as_str(), Some("bandeja"));
-
-        // Archivo ausente o inválido: objeto vacío.
-        let vacia = tmp.path().join("vacia");
-        assert_eq!(leer_ajustes_en(&vacia), json!({}));
-        fs::create_dir_all(&vacia).unwrap();
-        fs::write(vacia.join(AJUSTES), "[]").unwrap();
-        assert_eq!(leer_ajustes_en(&vacia), json!({}));
     }
 }
