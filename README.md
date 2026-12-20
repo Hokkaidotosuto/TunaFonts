@@ -83,7 +83,7 @@ Download `tuna-fonts_x.y.z_x64-setup.exe` from the [latest release](https://gith
 
 Coming from 0.1.0 (which installed in `%LOCALAPPDATA%\tuna-fonts`)? Just run the new installer: it removes the old copy and keeps all your data — settings, favorites, collections, shortcuts, watched folders and your deactivated fonts.
 
-There's also a portable `.zip`: unzip it and run `tuna-fonts.exe`. It keeps its settings and data in the same folder, tells you when there's a new version, and doesn't update itself.
+There's also a portable `.zip`: unzip it and run `tuna-fonts.exe`. Fresh portable copies keep their settings and data in a `tuna-fonts-data` folder next to the executable (falling back to `%APPDATA%` if that folder isn't writable, or if you already have existing data there). It tells you when there's a new version, and doesn't update itself.
 
 The installer isn't code-signed, so Windows SmartScreen may warn you the first time: click **More info → Run anyway**.
 
@@ -140,7 +140,7 @@ The workflow checks the tag matches the version, runs the tests, builds the inst
 | `src-tauri/src/fuentes/sistema.rs` | The same for system fonts, run in an elevated copy of the app, with backups. |
 | `src-tauri/src/google.rs` | Google Fonts catalog and downloads. |
 
-App data (settings, library, cache, deactivated fonts, system font backups) is kept in `%APPDATA%\es.atunfrito.tunafonts` for the installed version, or next to `tuna-fonts.exe` in the portable `.zip`.
+App data (settings, library, cache, deactivated fonts, system font backups) is kept in `%APPDATA%\es.atunfrito.tunafonts` for the installed version. Fresh copies of the portable `.zip` store it in a `tuna-fonts-data` folder next to `tuna-fonts.exe`, falling back to `%APPDATA%\es.atunfrito.tunafonts` if existing data is already there or the executable's folder isn't writable.
 
 ## Translations
 
